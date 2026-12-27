@@ -6,17 +6,37 @@
 ; 4. 安装时检测目标目录内运行中的程序并温和提示手动退出，绝不强杀进程；
 ; 5. 卸载时严格比对计划任务执行路径与当前 {app}\app\GenshinMulti.App.exe 一致才删除，绝不误删原版 V3.3.5 任务。
 
-#define PayloadRoot "payload\双游账号助手-四模式定时版"
-#define Title "星缘巡航 V3.3.7"
+#ifndef AppVer
+  #define AppVer "3.3.7"
+#endif
+#ifndef SourceDir
+  #define SourceDir "..\source"
+#endif
+#ifndef PublishDir
+  #define PublishDir "..\publish-v337"
+#endif
+#ifndef PwshDir
+  #define PwshDir "payload\双游账号助手-四模式定时版\StarRail\pwsh"
+#endif
+#ifndef VcRedistFile
+  #define VcRedistFile "..\gs\_installer\_redist\VC_redist.x64.exe"
+#endif
+#ifndef OutputDirPath
+  #define OutputDirPath "..\..\outputs\v3.3.7"
+#endif
+#ifndef OutputBaseName
+  #define OutputBaseName "星缘巡航-V" + AppVer + "-安装程序-x64"
+#endif
+#define Title "星缘巡航 V" + AppVer
 #define Exe "{app}\app\GenshinMulti.App.exe"
 
 [Setup]
 ; 全新独立 AppId（与 V3.3.5 的 {CA6C8889-457F-46CA-AC80-7B78569683FA} 完全隔离）
 AppId={{8F3C2E91-7B4A-4D62-9E15-3A8C6F2B4D10}
 AppName={#Title}
-AppVersion=V3.3.7
+AppVersion=V{#AppVer}
 AppVerName={#Title}
-DefaultDirName={autopf}\FateRail-V3.3.7
+DefaultDirName={autopf}\FateRail-V{#AppVer}
 DefaultGroupName={#Title}
 UsePreviousAppDir=no
 UsePreviousGroup=no
@@ -28,15 +48,15 @@ PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.19041
-OutputDir=..\..\outputs\v3.3.7
-OutputBaseFilename=星缘巡航-V3.3.7-安装程序-x64
+OutputDir={#OutputDirPath}
+OutputBaseFilename={#OutputBaseName}
 Compression=lzma2/fast
 SolidCompression=yes
-SetupIconFile=..\source\ui-winui3\Assets\app-icon.ico
+SetupIconFile={#SourceDir}\ui-winui3\Assets\app-icon.ico
 UninstallDisplayIcon={app}\app\Assets\app-icon.ico
 UninstallDisplayName={#Title}
-VersionInfoVersion=3.3.7.0
-VersionInfoDescription=星缘巡航（FateRail）V3.3.7 安装程序
+VersionInfoVersion={#AppVer}.0
+VersionInfoDescription=星缘巡航（FateRail）V{#AppVer} 安装程序
 WizardStyle=modern
 ShowLanguageDialog=no
 ; 禁止自动强关或通过重启管理器静默关闭运行中程序，由 [Code] 温和提示用户手动退出
@@ -50,16 +70,16 @@ Name: "chs"; MessagesFile: "ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式（{#Title}）"; GroupDescription: "快捷方式"
 
 [Files]
-Source: "..\gs\_installer\_redist\VC_redist.x64.exe"; Flags: dontcopy
-Source: "..\publish-v337\*"; DestDir: "{app}\app"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\source\lib\*"; DestDir: "{app}\lib"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\source\StarRail\core\*"; DestDir: "{app}\StarRail\core"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\source\StarRail\lib\*"; DestDir: "{app}\StarRail\lib"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#PayloadRoot}\StarRail\pwsh\*"; DestDir: "{app}\StarRail\pwsh"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\source\accounts.template.json"; DestName: "accounts.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
-Source: "..\source\StarRail\accounts.template.json"; DestName: "accounts.json"; DestDir: "{app}\StarRail"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#VcRedistFile}"; Flags: dontcopy
+Source: "{#PublishDir}\*"; DestDir: "{app}\app"; Excludes: "*.pdb"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\lib\*"; DestDir: "{app}\lib"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\StarRail\core\*"; DestDir: "{app}\StarRail\core"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\StarRail\lib\*"; DestDir: "{app}\StarRail\lib"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#PwshDir}\*"; DestDir: "{app}\StarRail\pwsh"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\accounts.template.json"; DestName: "accounts.json"; DestDir: "{app}"; Flags: onlyifdoesntexist uninsneveruninstall
+Source: "{#SourceDir}\StarRail\accounts.template.json"; DestName: "accounts.json"; DestDir: "{app}\StarRail"; Flags: onlyifdoesntexist uninsneveruninstall
 Source: "使用说明-V3.3.7.txt"; DestName: "使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\source\Run-MultiDaily.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceDir}\Run-MultiDaily.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; 仅精确清理已知旧废弃程序文件（若用户手动选择覆盖旧目录），绝不触碰用户数据目录
