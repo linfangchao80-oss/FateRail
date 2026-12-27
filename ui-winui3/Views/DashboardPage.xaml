@@ -1,0 +1,178 @@
+<Page
+    x:Class="GenshinMulti.App.Views.DashboardPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 首页总览（阶段C 新增）：全部只读，真实数据（accounts.json / out\state / lastrun / 计划任务 / QQ 配置）。
+         数据采集全部走后台线程（含 PowerShell 的快照列表与计划任务查询），UI 线程只做展示。 -->
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Padding="24,16,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
+
+            <!-- ===== 标题行：状态胶囊 + 更新时间 + 刷新 ===== -->
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <TextBlock Text="首页总览" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
+                    <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                        <TextBlock x:Name="DashStatusText" Text="加载中…"
+                                   Style="{StaticResource PillTextStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Border>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <TextBlock x:Name="DashUpdatedAt" Text="尚未加载"
+                               Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                    <ProgressRing x:Name="DashProgress" Width="18" Height="18" IsActive="False"
+                                  VerticalAlignment="Center" />
+                    <Button x:Name="DashRefreshButton" Content="刷新" Click="RefreshButton_Click"
+                            Style="{StaticResource AppSecondaryButtonStyle}" />
+                </StackPanel>
+            </Grid>
+
+            <!-- ===== 1. 运行状态 ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="运行状态" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                <TextBlock x:Name="RunStatusPill" Text="空闲"
+                                           Style="{StaticResource PillTextStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="当前自动化执行状态（只读，执行入口在「账号」页）"
+                                   Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="RunDetailText" Text="暂无运行中的任务"
+                               Style="{StaticResource CardBodyStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== 2. 账号概况 ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="账号概况" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                <TextBlock x:Name="AccountPill" Text="—"
+                                           Style="{StaticResource PillTextStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="数据源：accounts.json"
+                                   Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="AccountSummaryText" Text="暂无数据"
+                               Style="{StaticResource CardBodyStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== 3. 凭证健康度 ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <TextBlock Text="凭证健康度" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="数据源：out\creds 快照 + accounts.json 阈值"
+                                   Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <StackPanel x:Name="CredPillsPanel" Orientation="Horizontal" Spacing="8" />
+                    <TextBlock x:Name="CredDetailText" Text="暂无数据"
+                               Style="{StaticResource CardBodyStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== 4. 每日奖励（今日） ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="每日奖励 · 今日" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                <TextBlock x:Name="DailyRewardPill" Text="—"
+                                           Style="{StaticResource PillTextStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="数据源：out\state + 今日运行报告（每日奖励判定）"
+                                   Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="DailyRewardEmptyText" Text="今日暂无运行记录"
+                               Style="{StaticResource CardBodyStyle}" />
+                    <StackPanel x:Name="DailyRewardPanel" Spacing="6" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== 5. 定时任务 ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="定时任务" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                <TextBlock x:Name="SchedulePill" Text="—"
+                                           Style="{StaticResource PillTextStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="全局设置" Click="Global_Click" HorizontalAlignment="Right"
+                                Style="{StaticResource AppSecondaryButtonStyle}" />
+                    </Grid>
+                    <TextBlock x:Name="ScheduleDetailText" Text="暂无数据"
+                               Style="{StaticResource CardBodyStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== 6. QQ 机器人 ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="QQ 机器人" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                <TextBlock x:Name="QqDashPill" Text="—"
+                                           Style="{StaticResource PillTextStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="数据源：app-settings.json + 安全存储（配置与推送入口在「全局设置 → QQ 机器人」）"
+                                   Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="QqDashDetailText" Text="暂无数据"
+                               Style="{StaticResource CardBodyStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== 7. 最近运行记录 ===== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="10">
+                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="最近运行记录" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                <TextBlock x:Name="LastRunPill" Text="—"
+                                           Style="{StaticResource PillTextStyle}"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="数据源：最近一次批次报告（logs\lastrun / out\runs）"
+                                   Style="{StaticResource CaptionStyle}" TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <TextBlock x:Name="LastRunHeader" Text=""
+                               Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="LastRunEmptyText" Text="暂无记录"
+                               Style="{StaticResource CardBodyStyle}" />
+                    <StackPanel x:Name="LastRunPanel" Spacing="4" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- 2026-12-09 去掉 UseWindowsForms：Orchestrator 发 Alt+F4 改用 NativeInput（SendInput P/Invoke），
+         core 不再需要 System.Windows.Forms，也就不会拉 WindowsDesktop 框架引用，
+         WinUI3 宿主（GenshinMulti.App）与 WPF 宿主（GenshinMulti）都可干净引用。
+         不要 UseWPF：core 必须是无 UI 类库，供 WPF（现有）与 WinUI3（未来）共同引用。 -->
+
+    <!--
+      命名空间保持 GenshinMulti 不变（所有源文件显式写 `namespace GenshinMulti;`，
+      RootNamespace 只影响生成代码的默认命名空间），因此业务代码零改动。
+      注意：AssemblyName 不能照搬「GenshinMulti」——实测（2026-12-09）两个工程
+      AssemblyName 都叫 GenshinMulti 时，NuGet restore 直接报
+      `Ambiguous project name 'GenshinMulti'`（PackageId 默认取 AssemblyName），
+      且 app（WinExe）自身输出就是 GenshinMulti.dll，同名类库还会与主程序输出互相覆盖。
+      故程序集名用 GenshinMulti.Core，命名空间/RootNamespace 仍为 GenshinMulti。
+    -->
+    <AssemblyName>GenshinMulti.Core</AssemblyName>
+    <RootNamespace>GenshinMulti</RootNamespace>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+
+    <Version>0.1.0</Version>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      2026-12-10 阶段B：随 net10.0-windows 升级到 Microsoft.PowerShell.SDK 7.6.10
+      （稳定正式版，net10.0 目标线）。PsEngine 在本工程内。
+    -->
+
+    <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.10" />
+    <PackageReference Include="System.Net.Http.WinHttpHandler" Version="10.0.16" />
+    <!-- 2026-12-10 阶段D：QQ AppSecret 安全存储（SecretStore）用 DPAPI(CurrentUser)。
+         注意：System.Security.Cryptography.ProtectedData 不在 net10.0 基础框架里
+         （只随 WindowsDesktop 引用/独立包发布，实测 Microsoft.NETCore.App.Ref 无此程序集），
+         必须引官方同名包才能用 ProtectedData.Protect/Unprotect + DataProtectionScope。
+         10.0.15 为 net10.0 线稳定版，本机 NuGet 缓存已有，离线可还原。 -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 2026-12-10 第 3 项：LoginIdentity（UID 明确不符判定，internal 纯逻辑）
+         仅对测试程序集开放 internal 可见性，供 core-tests 做安全单测；
+         不新增公共 API，公共面/配置不变。 -->
+    <InternalsVisibleTo Include="GenshinMulti.CoreTests" />
+    <!-- 2026-12-10 第 4 项：SnapshotNameRules（快照名合法性/唯一性，internal 纯逻辑）
+         同样只开 internal 可见性：WinUI3 宿主（AccountEditDialog / AccountMgmt / AccountsPage）
+         与 core-tests 共用同一份规则实现，仍不新增公共 API。 -->
+    <InternalsVisibleTo Include="GenshinMulti.App" />
+  </ItemGroup>
+
+</Project>

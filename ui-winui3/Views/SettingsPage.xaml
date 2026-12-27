@@ -1,0 +1,141 @@
+<Page
+    x:Class="GenshinMulti.App.Views.SettingsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <!-- MaxWidth 限宽：最大化时不把卡片摊到全屏宽度（设置页保持“内容自然高度 + 下方留白”） -->
+        <StackPanel Padding="24,16,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
+
+            <!-- ====================== 原神游戏路径 ====================== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="原神游戏路径" Style="{StaticResource CardTitleStyle}" />
+                        <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                                   Text="选择游戏本体 YuanShen.exe。保存后，所有原神账号共用此路径，工作目录设为程序所在文件夹。" />
+                    </StackPanel>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                        <TextBox x:Name="GamePathBox" AutomationProperties.Name="原神游戏路径"
+                                 MinHeight="32" CornerRadius="4" FontFamily="{StaticResource AppMonoFontFamily}"
+                                 PlaceholderText="请选择 YuanShen.exe 或粘贴完整路径"
+                                 TextChanged="GamePathEdited" />
+                        <Button Grid.Column="1" x:Name="BrowseGame" Content="浏览…" Click="BrowseGame_Click"
+                                Style="{StaticResource AppSecondaryButtonStyle}" />
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="DetectGame" Content="自动检测" Click="DetectGame_Click"
+                                Style="{StaticResource AppSecondaryButtonStyle}" />
+                        <Button x:Name="SaveGame" Content="保存并验证" Click="SaveGame_Click"
+                                Style="{StaticResource AppPrimaryButtonStyle}" />
+                    </StackPanel>
+                    <TextBlock x:Name="GamePathFeedback" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ====================== 原神统一启动参数 ====================== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="原神启动参数" Style="{StaticResource CardTitleStyle}" />
+                        <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                                   Text="所有原神账号共用此启动参数，留空按默认方式启动。建议保持 16:9 分辨率比例以免影响识图或 BetterGI 识别；参数仅在助手直接拉起游戏时生效（游戏已运行或由 BetterGI 拉起时不生效）。" />
+                    </StackPanel>
+                    <TextBox x:Name="LaunchArgsBox" AutomationProperties.Name="原神启动参数"
+                             MinHeight="32" CornerRadius="4" FontFamily="{StaticResource AppMonoFontFamily}"
+                             PlaceholderText="-popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080"
+                             TextChanged="LaunchArgsEdited" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="Preset1080pButton" Content="填入 1080P 无边框" Click="Preset1080p_Click"
+                                Style="{StaticResource AppSecondaryButtonStyle}" />
+                        <Button x:Name="ClearLaunchArgsButton" Content="清空" Click="ClearLaunchArgs_Click"
+                                Style="{StaticResource AppSecondaryButtonStyle}" />
+                        <Button x:Name="SaveLaunchArgsButton" Content="保存参数" Click="SaveLaunchArgs_Click"
+                                Style="{StaticResource AppPrimaryButtonStyle}" />
+                    </StackPanel>
+                    <TextBlock x:Name="LaunchArgsFeedback" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}" />
+                </StackPanel>
+            </Border>
+
+            <!-- ====================== 登录间隔 ====================== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="4">
+                        <TextBlock Text="登录间隔" Style="{StaticResource CardTitleStyle}" />
+                        <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                                   Text="开关即时生效，关闭后保留已保存的时长。两项互相独立，不影响每日防重复。" />
+                    </StackPanel>
+
+                    <!-- ① 同账号最小登录间隔 -->
+                    <Border Style="{StaticResource SubCardStyle}">
+                        <StackPanel Spacing="8">
+                            <ToggleSwitch x:Name="IntervalToggle" Header="同账号最小登录间隔" IsEnabled="False"
+                                          OnContent="开" OffContent="关" Toggled="IntervalToggle_Toggled" />
+                            <TextBlock x:Name="IntervalSwitchFeedback" Style="{StaticResource CaptionStyle}"
+                                       TextWrapping="Wrap" />
+                            <!-- 窄窗口下横向滚动兜底，不裁切；NumberBox 170→150（功能性宽度，收窄但保留） -->
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                          VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <NumberBox x:Name="MinIntervalBox" IsEnabled="False" Width="150"
+                                               Minimum="1" Maximum="48" SmallChange="1" LargeChange="4"
+                                               SpinButtonPlacementMode="Inline"
+                                               ValueChanged="MinIntervalBox_ValueChanged" />
+                                    <TextBlock Text="小时（1–48）" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="MinIntervalSaveButton" IsEnabled="False" Content="保存登录间隔"
+                                            Style="{StaticResource AppSecondaryButtonStyle}"
+                                            Click="MinIntervalSaveButton_Click" />
+                                    <ProgressRing x:Name="MinIntervalProgress" Width="20" Height="20" IsActive="False"
+                                                  VerticalAlignment="Center" />
+                                </StackPanel>
+                            </ScrollViewer>
+                            <TextBlock x:Name="MinIntervalFeedback" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+
+                    <!-- ② 账号之间随机间隔 -->
+                    <Border Style="{StaticResource SubCardStyle}">
+                        <StackPanel Spacing="8">
+                            <ToggleSwitch x:Name="GapToggle" Header="账号之间随机间隔" IsEnabled="False"
+                                          OnContent="开" OffContent="关" Toggled="GapToggle_Toggled" />
+                            <!-- 窄窗口下横向滚动兜底，不裁切；NumberBox 130→120 -->
+                            <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                          VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <NumberBox x:Name="GapMinBox" IsEnabled="False" Width="120"
+                                               Minimum="1" Maximum="240" SmallChange="1" LargeChange="5"
+                                               SpinButtonPlacementMode="Inline"
+                                               ValueChanged="GapBox_ValueChanged" />
+                                    <TextBlock Text="到" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                    <NumberBox x:Name="GapMaxBox" IsEnabled="False" Width="120"
+                                               Minimum="1" Maximum="240" SmallChange="1" LargeChange="5"
+                                               SpinButtonPlacementMode="Inline"
+                                               ValueChanged="GapBox_ValueChanged" />
+                                    <TextBlock Text="分钟" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="GapSaveButton" IsEnabled="False" Content="保存随机间隔"
+                                            Style="{StaticResource AppSecondaryButtonStyle}"
+                                            Click="GapSaveButton_Click" />
+                                    <ProgressRing x:Name="GapProgress" Width="20" Height="20" IsActive="False"
+                                                  VerticalAlignment="Center" />
+                                </StackPanel>
+                            </ScrollViewer>
+                            <TextBlock x:Name="GapFeedback" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- ====================== 关于 ====================== -->
+            <Border Style="{StaticResource CardStyle}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="关于" Style="{StaticResource CardTitleStyle}" />
+                    <TextBlock x:Name="TxtAboutVersion" Text="星缘巡航 · 原铁日常助手（GenshinMulti.App）"
+                               Style="{StaticResource CardBodyStyle}" />
+                    <TextBlock x:Name="TxtAboutRoot" Text="工程根：（启动时解析）" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                    <TextBlock x:Name="TxtAboutArch" Text="" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</Page>

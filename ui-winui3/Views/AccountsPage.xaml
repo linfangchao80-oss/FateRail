@@ -1,0 +1,427 @@
+<Page
+    x:Class="GenshinMulti.App.Views.AccountsPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- 根不套 ScrollViewer（列表自己滚动）：三行 Auto/Auto/*，最大化时账号列表纵向撑满，
+         不再出现「内容堆顶部 + 下方大片空白」。窄窗口由 NarrowState 把右卡堆到列表下方。
+         矮窗口（<720 DIP）由 ShortState 收紧内边距与行距，保证 620 高的窗口里
+         列表 + 右卡都能完整放下（否则右卡底部的「停止」按钮会被裁掉）。 -->
+    <!-- CompactPillStyle：基于全局 PillStyle 收紧内边距至 8,3，1280 默认宽度下 5 个胶囊全排得开 -->
+    <Page.Resources>
+        <Style x:Key="CompactPillStyle" TargetType="Border" BasedOn="{StaticResource PillStyle}">
+            <Setter Property="Padding" Value="8,3" />
+        </Style>
+    </Page.Resources>
+
+    <Grid x:Name="PageRoot" Padding="24,16,24,24" RowSpacing="14" SizeChanged="PageRoot_SizeChanged">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <!-- 宽窗口（默认值即宽态：左列表 + 右「当前运行」并排）。
+                     阈值 1200→1240：并排时列表列要装下 7 列表格，低于它就堆叠（表格拿全宽），
+                     避免「宽态但表格出横滚、操作按钮被挤出可视区」 -->
+                <VisualState x:Name="WideState">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="1240" />
+                    </VisualState.StateTriggers>
+                </VisualState>
+                <!-- 窄窗口（<1240）：两卡上下堆叠，列表拿到全宽，表格 7 列不再被裁 -->
+                <VisualState x:Name="NarrowState">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="0" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="ListCard.(Grid.ColumnSpan)" Value="2" />
+                        <Setter Target="SideCard.(Grid.Row)" Value="1" />
+                        <Setter Target="SideCard.(Grid.Column)" Value="0" />
+                        <Setter Target="SideCard.(Grid.ColumnSpan)" Value="2" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+            <!-- 矮窗口（<720 DIP，例如 1024x768@150% 只有约 512 DIP 高）：
+                 收紧纵向内边距/行距，内容不裁切、列表仍可滚动 -->
+            <VisualStateGroup>
+                <VisualState x:Name="TallState">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowHeight="720" />
+                    </VisualState.StateTriggers>
+                </VisualState>
+                <VisualState x:Name="ShortState">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowHeight="0" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <!-- 把纵向空间尽量让给账号列表（列表行是 * 行）：
+                             页面内边距/行距收紧、体检卡标题与「当前账号」标签/运行时长收起、
+                             运行环 40→32、右卡内边距收紧，合计让出约 130px -->
+                        <Setter Target="PageRoot.Padding" Value="24,10,24,12" />
+                        <Setter Target="PageRoot.RowSpacing" Value="8" />
+                        <Setter Target="PillsHeader.Visibility" Value="Collapsed" />
+                        <Setter Target="CurAccountLabel.Visibility" Value="Collapsed" />
+                        <Setter Target="TxtRunTime.Visibility" Value="Collapsed" />
+                        <Setter Target="RunRing.Width" Value="32" />
+                        <Setter Target="RunRing.Height" Value="32" />
+                        <Setter Target="SideCard.Padding" Value="16,10" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ===== 环境体检：一排状态胶囊（后台采集后回 UI 刷新） ===== -->
+        <Border Grid.Row="0" Style="{StaticResource CardStyle}" Padding="16,12">
+            <StackPanel Spacing="10">
+                <!-- ShortState 收起本标题行（胶囊本身保留） -->
+                <StackPanel x:Name="PillsHeader" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                    <TextBlock Text="环境体检" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                    <TextBlock Text="启动前自检" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                </StackPanel>
+
+                <!-- 胶囊行：文案收紧（完整语义进 ToolTip）+ CompactPillStyle + 间距 6，
+                     1280/1080/980 下 5 个胶囊全部完整可见、不出横向滚动；
+                     ScrollViewer 只留作极窄窗口的滚动兜底 -->
+                <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                              VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Border x:Name="PillPerm" Style="{StaticResource CompactPillStyle}"
+                                ToolTipService.ToolTip="权限：管理员">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="DotPerm" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <TextBlock x:Name="TxtPerm" Text="检测中…" Style="{StaticResource PillTextStyle}" />
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="PillGame" Style="{StaticResource CompactPillStyle}"
+                                ToolTipService.ToolTip="游戏/BGI：检测中…">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="DotGame" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <TextBlock x:Name="TxtGame" Text="检测中…" Style="{StaticResource PillTextStyle}" />
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="PillScreen" Style="{StaticResource CompactPillStyle}"
+                                ToolTipService.ToolTip="分辨率：检测中…（要求 1920×1080）">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="DotScreen" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <TextBlock x:Name="TxtScreen" Text="检测中…" Style="{StaticResource PillTextStyle}" />
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="PillCred" Style="{StaticResource CompactPillStyle}"
+                                ToolTipService.ToolTip="凭证：检测中…">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="DotCred" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <TextBlock x:Name="TxtCred" Text="检测中…" Style="{StaticResource PillTextStyle}" />
+                            </StackPanel>
+                        </Border>
+                        <Border x:Name="PillSched" Style="{StaticResource CompactPillStyle}"
+                                ToolTipService.ToolTip="定时任务：检测中…">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Ellipse x:Name="DotSched" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <TextBlock x:Name="TxtSched" Text="检测中…" Style="{StaticResource PillTextStyle}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </StackPanel>
+        </Border>
+
+        <!-- ===== 工具栏（统一 Fluent 2 控件规范，与星铁调试开关严格对齐） ===== -->
+        <Border Grid.Row="1" Style="{StaticResource ToolbarCardStyle}">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                          VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                    <Button x:Name="BtnRefresh" Content="刷新" Style="{StaticResource AppSecondaryButtonStyle}"
+                            Click="Refresh_Click" />
+                    <Button x:Name="BtnRunAll" Content="全部执行" Style="{StaticResource AppPrimaryButtonStyle}"
+                            Click="RunAll_Click" />
+                    <Border Width="1" Height="18" Margin="2,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center" />
+                    <ToggleButton x:Name="TglSkipGap" Content="跳过间隔" Style="{StaticResource AppToggleOptionStyle}"
+                                  ToolTipService.ToolTip="跳过账号间隔（调试总开关）：调试用总开关，勾选后本次执行同时绕过三项限制：&#10;1) 账号之间的随机等待（5–20 分钟）→ 0&#10;2) 同一账号的最小登录间隔&#10;3) 「今天已跑过」的每日防重复&#10;正常日常请勿勾选。"
+                                  Checked="Toggle_Changed" Unchecked="Toggle_Changed" />
+                    <ToggleButton x:Name="TglForceToday" Content="重跑今天" Style="{StaticResource AppToggleOptionStyle}"
+                                  ToolTipService.ToolTip="重跑今天已完成的账号：忽略「今天已跑过」的每日防重复，今天已跑完的账号再次执行。&#10;调试用，默认关闭；不影响定时任务的正常防重复。"
+                                  Checked="Toggle_Changed" Unchecked="Toggle_Changed" />
+                    <ToggleButton x:Name="TglSwitchOnly" Content="仅切号" Style="{StaticResource AppToggleOptionStyle}"
+                                  ToolTipService.ToolTip="仅切换账号（不自动化）：仅用于单账号「执行」：恢复目标凭证并启动游戏后交还人工操作。&#10;不自动登录、不启动 BetterGI、不退出游戏、不续期；保持当前窗口运行。&#10;默认关闭，不影响全部执行和定时任务。"
+                                  Checked="SwitchOnly_Changed" Unchecked="SwitchOnly_Changed" />
+                    <ToggleButton x:Name="TglRunBgi" Content="跑 BGI" Style="{StaticResource AppToggleOptionStyle}"
+                                  ToolTipService.ToolTip="跑 BetterGI 日常（不勾=只切号续期）：勾选后：「全部执行」和单账号「执行」都会跑 BetterGI 一条龙。&#10;不勾：单账号只做切号+登录+退出+续期；全部执行同理。&#10;对「仅切换账号」模式无效（该模式不跑任何自动化）。"
+                                  Checked="Toggle_Changed" Unchecked="Toggle_Changed" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
+        <!-- ===== 账号列表 + 当前运行（* 行：两卡片随窗口纵向撑满；窄窗口右卡堆到本 Grid 第 1 行） ===== -->
+        <Grid Grid.Row="2" ColumnSpacing="16" RowSpacing="14">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <!-- 右卡：宽窗口略宽、窄窗口不压扁（MinWidth 300→240：小窗口不再挤爆左列表）；
+                     窄窗口由 NarrowState 堆到下面 -->
+                <ColumnDefinition Width="*" MinWidth="240" MaxWidth="380" />
+            </Grid.ColumnDefinitions>
+
+            <!-- 账号列表（真数据：行 VM 预计算 Brush，core 的 AccountStatus 驱动变更）。
+                 Border > Grid（Auto 标题 / Auto 提示 / Auto 列头 / * 列表）：ListView 吃掉剩余高度。 -->
+            <Border x:Name="ListCard" Grid.Row="0" Grid.Column="0" Style="{StaticResource CardStyle}">
+                <Grid RowSpacing="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- 标题行：左侧「账号 共 N 个」+ 右侧账号管理按钮 -->
+                    <Grid Grid.Row="0" ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="账号" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <TextBlock x:Name="TxtAccountCount" Text="加载中…"
+                                       Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <ScrollViewer Grid.Column="1" HorizontalAlignment="Right"
+                                      HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                      VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                <Button x:Name="BtnAddAccount" Content="新增账号" Style="{StaticResource AppCompactButtonStyle}"
+                                        ToolTipService.ToolTip="新增一个账号" Click="AddAccount_Click" />
+                                <Button x:Name="BtnEditAccount" Content="编辑账号" Style="{StaticResource AppCompactButtonStyle}"
+                                        ToolTipService.ToolTip="编辑选中的账号" Click="EditAccount_Click" />
+                                <Button x:Name="BtnDeleteAccount" Content="删除" Style="{StaticResource AppDangerCompactButtonStyle}"
+                                        ToolTipService.ToolTip="删除选中的账号" Click="DeleteAccount_Click" />
+                                <Button x:Name="BtnToggleAccount" Content="启用/禁用" Style="{StaticResource AppCompactButtonStyle}"
+                                        ToolTipService.ToolTip="启用或禁用选中的账号（禁用后执行时跳过）" Click="ToggleAccount_Click" />
+                                <Button x:Name="BtnCaptureCred" Content="捕获凭证" Style="{StaticResource AppCompactButtonStyle}"
+                                        ToolTipService.ToolTip="为选中的账号捕获凭证快照" Click="CaptureCred_Click" />
+                                <Button x:Name="BtnAccountOrder" Content="账号顺序" Style="{StaticResource AppCompactButtonStyle}"
+                                        ToolTipService.ToolTip="自定义全部执行/定时任务的账号顺序" Click="AccountOrder_Click" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- 选中提示行：未选中任何账号时显示（选中后收起，把高度还给列表） -->
+                    <TextBlock Grid.Row="1" x:Name="TxtSelectionHint" Text="请先在列表中选中一个账号"
+                               Style="{StaticResource CaptionStyle}" Margin="8,0,8,0" />
+
+                    <!-- 列头（列宽与行模板 RowGrid 逐列对应，两处 7 个定义必须同步改） -->
+                    <Border Grid.Row="2" Style="{StaticResource TableHeaderStyle}" Padding="8,7">
+                        <Grid x:Name="HdrGrid">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.62*" MinWidth="88" MaxWidth="150" />
+                                <ColumnDefinition Width="1.38*" MinWidth="78" MaxWidth="130" />
+                                <ColumnDefinition Width="1.0*" MinWidth="52" MaxWidth="80" />
+                                <ColumnDefinition Width="1.72*" MinWidth="78" MaxWidth="150" />
+                                <ColumnDefinition Width="1.0*" MinWidth="72" MaxWidth="100" />
+                                <ColumnDefinition Width="1.0*" MinWidth="60" MaxWidth="90" />
+                                <ColumnDefinition Width="1.8*" MinWidth="200" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="代号 / 备注" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="1" Text="UID" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" />
+                            <TextBlock Grid.Column="2" x:Name="HdrAge" Text="凭证" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="凭证年龄（快照保存至今）" />
+                            <TextBlock Grid.Column="3" Text="上次登录" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="上次登录时刻（间隔可在设置页调整）" />
+                            <TextBlock Grid.Column="4" Text="状态" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="状态（正常 / 偏旧 / 已过期 / 缺快照）" />
+                            <TextBlock Grid.Column="5" Text="结果" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="上次执行结果" />
+                            <TextBlock Grid.Column="6" Text="操作" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </Border>
+
+                    <!-- SelectionMode=Single：编辑/删除/启用禁用/捕获凭证作用于选中行；行内按钮点击不受影响 -->
+                    <ListView Grid.Row="3" x:Name="AccountList"
+                              Background="Transparent"
+                              SelectionMode="Single"
+                              IsItemClickEnabled="False"
+                              SelectionChanged="AccountList_SelectionChanged"
+                              ContainerContentChanging="AccountList_ContainerContentChanging"
+                              ScrollViewer.HorizontalScrollMode="Auto"
+                              ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                              ScrollViewer.VerticalScrollMode="Auto"
+                              ScrollViewer.VerticalScrollBarVisibility="Auto">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Padding" Value="8,8,8,8" />
+                                <Setter Property="MinHeight" Value="0" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate>
+                                <Grid x:Name="RowGrid" RightTapped="RowGrid_RightTapped">
+                                    <!-- 列宽与列头 HdrGrid 逐列对应（同一组星宽 + Min/Max 封顶），改动必须同步；
+                                         矮/窄窗口由代码把「凭证」列（第 2 列）压成 0 宽并 Collapsed -->
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.62*" MinWidth="88" MaxWidth="150" />
+                                        <ColumnDefinition Width="1.38*" MinWidth="78" MaxWidth="130" />
+                                        <ColumnDefinition Width="1.0*" MinWidth="52" MaxWidth="80" />
+                                        <ColumnDefinition Width="1.72*" MinWidth="78" MaxWidth="150" />
+                                        <ColumnDefinition Width="1.0*" MinWidth="72" MaxWidth="100" />
+                                        <ColumnDefinition Width="1.0*" MinWidth="60" MaxWidth="90" />
+                                        <ColumnDefinition Width="1.8*" MinWidth="200" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,4,0">
+                                        <TextBlock Text="{Binding Id}" FontWeight="SemiBold"
+                                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" />
+                                        <Button Click="EditNote_Click" Padding="0" MinHeight="20" HorizontalContentAlignment="Left"
+                                                Background="Transparent" BorderThickness="0" HorizontalAlignment="Stretch"
+                                                ToolTipService.ToolTip="{Binding NoteHint}">
+                                            <TextBlock Text="{Binding NoteLabel}" FontSize="12"
+                                                       Foreground="{ThemeResource AppAccentBrush}"
+                                                       TextTrimming="CharacterEllipsis" />
+                                        </Button>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding Uid}" FontFamily="{StaticResource AppMonoFontFamily}"
+                                               FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="2" Text="{Binding AgeHoursText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Column="3" Text="{Binding LastLoginText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               Foreground="{Binding LastLoginBrush}"
+                                               VerticalAlignment="Center" />
+                                    <!-- 状态/结果列：Grid（Auto 圆点 + * 文字），不用横向 StackPanel -->
+                                    <Grid Grid.Column="4" ColumnSpacing="5" VerticalAlignment="Center">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Width="7" Height="7" Fill="{Binding StatusBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding StatusText}" FontSize="12" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Foreground="{Binding StatusBrush}" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Grid Grid.Column="5" ColumnSpacing="5" VerticalAlignment="Center">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Ellipse Width="7" Height="7" Fill="{Binding ResultBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="{Binding LastResultText}" FontSize="12" FontWeight="SemiBold"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   Foreground="{Binding ResultBrush}" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <!-- 文案绑 StatusDisplay（切换/一条龙/切号/运行中…），可用性绑 CanRun -->
+                                        <Button Content="{Binding StatusDisplay}" IsEnabled="{Binding CanRun}"
+                                                CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12" Click="RowRun_Click" />
+                                        <Button Content="凭证" CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12" Click="RowCred_Click" />
+                                        <!-- 行内删除：直接删除该行账号；防误点靠 DeleteAccountDialog 确认框 -->
+                                        <Button Content="删除" CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12"
+                                                Foreground="{ThemeResource AppDangerBrush}"
+                                                ToolTipService.ToolTip="删除该账号（会弹确认框）"
+                                                Click="RowDelete_Click" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                </Grid>
+            </Border>
+
+            <!-- 当前运行（Border > Grid：Auto 内容 / * 留白 / Auto 停止按钮，按钮沉底） -->
+            <Border x:Name="SideCard" Grid.Row="0" Grid.Column="1" Style="{StaticResource CardStyle}" VerticalAlignment="Stretch">
+                <Grid RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Spacing="12">
+                        <TextBlock Text="当前运行" Style="{StaticResource CardTitleStyle}" />
+
+                        <StackPanel Spacing="3">
+                            <!-- ShortState 收起标签（只留账号名大字） -->
+                            <TextBlock x:Name="CurAccountLabel" Text="当前账号" Style="{StaticResource CaptionStyle}" />
+                            <TextBlock x:Name="TxtCurrentAccount" Text="空闲"
+                                       FontSize="17" FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                       TextTrimming="CharacterEllipsis" MaxLines="1" />
+                        </StackPanel>
+
+                        <!-- Grid 两列（Auto/*）：阶段文字拿到有限宽度，省略号/换行才生效 -->
+                        <Border Style="{StaticResource SubCardStyle}" Padding="12,10">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <!-- 46→40：纯装饰尺寸收窄，矮窗口少占 6px 纵向空间 -->
+                                <ProgressRing x:Name="RunRing" IsActive="False" Width="40" Height="40"
+                                              VerticalAlignment="Center"
+                                              Foreground="{ThemeResource AppAccentBrush}" />
+                                <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtRunStage" Text="—"
+                                               FontSize="13" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                               MaxLines="2" TextTrimming="CharacterEllipsis"
+                                               TextWrapping="WrapWholeWords" />
+                                    <ProgressBar x:Name="RunProgress" Value="0" Height="6"
+                                                 MinWidth="120" HorizontalAlignment="Stretch"
+                                                 Foreground="{ThemeResource AppAccentBrush}" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <TextBlock x:Name="TxtRunTime" Text="已运行 00:00"
+                                   Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+
+                    <!-- 中间 * 留白：停止按钮始终在卡片底部（醒目危险按钮，保留原生悬停/禁用态） -->
+                    <Button Grid.Row="2" x:Name="BtnStop" Content="停止" HorizontalAlignment="Stretch"
+                            MinHeight="34" CornerRadius="4" FontSize="13" FontWeight="SemiBold"
+                            Margin="0,6,0,0"
+                            Background="{ThemeResource AppDangerSolidBrush}"
+                            Foreground="White"
+                            BorderBrush="{ThemeResource AppDangerBorderBrush}"
+                            IsEnabled="False" Click="Stop_Click">
+                        <Button.Resources>
+                            <ResourceDictionary>
+                                <ResourceDictionary.ThemeDictionaries>
+                                    <ResourceDictionary x:Key="Default">
+                                        <SolidColorBrush x:Key="ButtonBackground" Color="#FFD13438" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFE0464A" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFB82A2E" />
+                                        <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D9FFFFFF" />
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="Dark">
+                                        <SolidColorBrush x:Key="ButtonBackground" Color="#FFD13438" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFE0464A" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFB82A2E" />
+                                        <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D9FFFFFF" />
+                                    </ResourceDictionary>
+                                    <ResourceDictionary x:Key="Light">
+                                        <SolidColorBrush x:Key="ButtonBackground" Color="#FFC42B1C" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFB02518" />
+                                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FF961E14" />
+                                        <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                                        <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D9FFFFFF" />
+                                    </ResourceDictionary>
+                                </ResourceDictionary.ThemeDictionaries>
+                            </ResourceDictionary>
+                        </Button.Resources>
+                    </Button>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Page>

@@ -1,0 +1,27 @@
+{
+  "version": 2,
+  "game": {
+    "exe": "",
+    "workDir": ""
+  },
+  "bettergi": {
+    "root": "",
+    "oneDragon": ""
+  },
+  "policy": {
+    "dailyWindow": {
+      "startHour": 8,
+      "endHour": 12
+    },
+    "credentialWarnHours": 48,
+    "credentialExpireHours": 72,
+    "randomizeOrder": true,
+    "gapEnabled": true,
+    "gapMinutesMin": 5,
+    "gapMinutesMax": 20,
+    "maxAccountsPerDay": 0,
+    "useAccountOrder": false,
+    "accountOrder": []
+  },
+  "accounts": []
+}

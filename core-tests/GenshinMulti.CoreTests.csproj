@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <!-- 2026-12-10 阶段B：随 core 升级到 net10.0-windows，测试工程 TFM 平台必须与 core 一致。 -->
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <AssemblyName>GenshinMulti.CoreTests</AssemblyName>
+    <RootNamespace>GenshinMulti.CoreTests</RootNamespace>
+    <Version>0.1.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\core\GenshinMulti.Core.csproj" />
+  </ItemGroup>
+
+</Project>

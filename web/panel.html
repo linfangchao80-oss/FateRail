@@ -1,0 +1,1302 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星缘巡航 · Web 控制</title><style>
+/* ==========================================================================
+   星缘巡航（FateRail）· WebUI Fluent 2 统一视觉规范（对齐 WinUI 3 Styles/Theme.xaml）
+   - 明暗模式：跟随系统 prefers-color-scheme 自动切换
+   - 强调色：选项 B · 暮岚蓝紫 Slate Indigo (#4F67B0 浅 / #8AA4E8 深)
+   - 圆角：卡片 8px / 子卡与开关行 6px / 按钮与输入框 4px / 状态胶囊 999px
+   - 间距阶梯：8px / 12px / 16px
+   ========================================================================== */
+:root {
+  color-scheme: light dark;
+  --font-ui: "Microsoft YaHei UI", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, "Microsoft YaHei UI", monospace;
+
+  --radius-card: 8px;
+  --radius-sub: 6px;
+  --radius-ctl: 4px;
+  --radius-pill: 999px;
+
+  --space-1: 8px;
+  --space-2: 12px;
+  --space-3: 16px;
+
+  /* 浅色 Fluent 2 + 暮岚蓝紫 */
+  --bg-mica: #f3f4f8;
+  --bg-mica-accent: radial-gradient(920px 420px at 8% -10%, rgba(79, 103, 176, 0.08), transparent 65%);
+  --bg-card: rgba(255, 255, 255, 0.86);
+  --bg-card-solid: #ffffff;
+  --bg-subcard: rgba(0, 0, 0, 0.028);
+  --bg-toolbar: rgba(255, 255, 255, 0.78);
+  --bg-ctl: rgba(255, 255, 255, 0.92);
+  --bg-ctl-hover: rgba(246, 247, 251, 0.98);
+  --bg-ctl-active: rgba(238, 240, 246, 0.98);
+
+  --border-card: rgba(0, 0, 0, 0.08);
+  --border-ctl: rgba(0, 0, 0, 0.11);
+  --border-ctl-bottom: rgba(0, 0, 0, 0.24);
+  --border-ctl-hover: rgba(0, 0, 0, 0.18);
+  --divider: rgba(0, 0, 0, 0.075);
+
+  --text-primary: rgba(0, 0, 0, 0.895);
+  --text-secondary: rgba(0, 0, 0, 0.62);
+  --text-tertiary: rgba(0, 0, 0, 0.45);
+
+  --accent: #4f67b0;
+  --accent-hover: #43589b;
+  --accent-pressed: #384a84;
+  --on-accent: #ffffff;
+  --accent-text: #384a84;
+  --accent-soft: rgba(79, 103, 176, 0.11);
+  --accent-border: rgba(79, 103, 176, 0.28);
+
+  --hero-bg: linear-gradient(135deg, rgba(79, 103, 176, 0.09), rgba(255, 255, 255, 0.92) 60%);
+  --bar-track: rgba(0, 0, 0, 0.09);
+
+  --success: #0f7b3f;
+  --success-soft: rgba(15, 123, 63, 0.11);
+  --success-border: rgba(15, 123, 63, 0.28);
+
+  --warn: #9d5d00;
+  --warn-soft: rgba(157, 93, 0, 0.11);
+  --warn-border: rgba(157, 93, 0, 0.28);
+
+  --danger: #c42b1c;
+  --danger-hover: #b02518;
+  --danger-soft: rgba(196, 43, 28, 0.09);
+  --danger-soft-hover: rgba(196, 43, 28, 0.15);
+  --danger-border: rgba(196, 43, 28, 0.30);
+
+  --toggle-off-bg: rgba(0, 0, 0, 0.03);
+  --toggle-off-border: rgba(0, 0, 0, 0.48);
+  --toggle-off-knob: rgba(0, 0, 0, 0.62);
+
+  --log-bg: #f7f8fb;
+  --log-text: #1f2633;
+  --log-time: #667387;
+  --log-row-border: rgba(0, 0, 0, 0.06);
+  --log-warn-bg: rgba(157, 93, 0, 0.10);
+  --log-err-bg: rgba(196, 43, 28, 0.09);
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-elev: 0 4px 16px rgba(15, 23, 42, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* 深色 Fluent 2 + 暮岚蓝紫 */
+    --bg-mica: #1c1f26;
+    --bg-mica-accent: radial-gradient(920px 420px at 8% -10%, rgba(138, 164, 232, 0.10), transparent 65%);
+    --bg-card: rgba(255, 255, 255, 0.052);
+    --bg-card-solid: #252932;
+    --bg-subcard: rgba(255, 255, 255, 0.038);
+    --bg-toolbar: rgba(255, 255, 255, 0.048);
+    --bg-ctl: rgba(255, 255, 255, 0.065);
+    --bg-ctl-hover: rgba(255, 255, 255, 0.098);
+    --bg-ctl-active: rgba(255, 255, 255, 0.045);
+
+    --border-card: rgba(255, 255, 255, 0.085);
+    --border-ctl: rgba(255, 255, 255, 0.10);
+    --border-ctl-bottom: rgba(255, 255, 255, 0.22);
+    --border-ctl-hover: rgba(255, 255, 255, 0.16);
+    --divider: rgba(255, 255, 255, 0.08);
+
+    --text-primary: #ffffff;
+    --text-secondary: rgba(255, 255, 255, 0.76);
+    --text-tertiary: rgba(255, 255, 255, 0.56);
+
+    --accent: #8aa4e8;
+    --accent-hover: #9bb2ee;
+    --accent-pressed: #7490df;
+    --on-accent: #0e1626;
+    --accent-text: #b2c4f4;
+    --accent-soft: rgba(138, 164, 232, 0.15);
+    --accent-border: rgba(138, 164, 232, 0.34);
+
+    --hero-bg: linear-gradient(135deg, rgba(138, 164, 232, 0.14), rgba(255, 255, 255, 0.04) 60%);
+    --bar-track: rgba(255, 255, 255, 0.11);
+
+    --success: #6ccb5f;
+    --success-soft: rgba(108, 203, 95, 0.15);
+    --success-border: rgba(108, 203, 95, 0.36);
+
+    --warn: #f5c242;
+    --warn-soft: rgba(245, 194, 66, 0.14);
+    --warn-border: rgba(245, 194, 66, 0.36);
+
+    --danger: #ff99a4;
+    --danger-hover: #ffb0b9;
+    --danger-soft: rgba(255, 153, 164, 0.14);
+    --danger-soft-hover: rgba(255, 153, 164, 0.22);
+    --danger-border: rgba(255, 153, 164, 0.36);
+
+    --toggle-off-bg: rgba(255, 255, 255, 0.04);
+    --toggle-off-border: rgba(255, 255, 255, 0.54);
+    --toggle-off-knob: rgba(255, 255, 255, 0.78);
+
+    --log-bg: #14171f;
+    --log-text: #d6dfee;
+    --log-time: #8f9db5;
+    --log-row-border: rgba(255, 255, 255, 0.07);
+    --log-warn-bg: rgba(245, 194, 66, 0.11);
+    --log-err-bg: rgba(255, 153, 164, 0.12);
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-elev: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  overflow-x: clip;
+}
+body {
+  min-height: 100vh;
+  background-color: var(--bg-mica);
+  background-image: var(--bg-mica-accent);
+  background-attachment: fixed;
+  color: var(--text-primary);
+  font: 14px/1.55 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: var(--space-3);
+}
+
+/* ===== 顶部标题栏（对齐 WinUI 3 AppTitleBar） ===== */
+header, .line, .item, .actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+header, .line { justify-content: space-between; }
+header {
+  padding: 10px 14px;
+  margin: 0 0 var(--space-3);
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(14px);
+}
+header .line { gap: 10px; min-width: 0; }
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  background: var(--accent);
+  color: var(--on-accent);
+  border-radius: var(--radius-sub);
+  font-size: 14px;
+  font-weight: 700;
+  flex: none;
+}
+h1, h2, h3, p { margin: 0; }
+b { font-weight: 600; }
+h1 { font-size: 16px; font-weight: 600; letter-spacing: 0.01em; }
+h2 { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+h3 { font-size: 14px; font-weight: 600; color: var(--text-primary); }
+
+header small {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-ctl);
+}
+small, .sub {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.sub { margin: var(--space-1) 0; }
+
+/* ===== Fluent 2 卡片容器 ===== */
+section {
+  background: var(--bg-card);
+  padding: var(--space-3);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-card);
+  margin: var(--space-3) 0;
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(12px);
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.grid section { margin: 0; min-width: 0; }
+
+/* ===== Fluent 2 标准控件（按钮 / 输入 / 下拉） ===== */
+button, input, select {
+  font: inherit;
+  color: var(--text-primary);
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--border-ctl);
+  border-bottom-color: var(--border-ctl-bottom);
+  background: var(--bg-ctl);
+  min-height: 34px;
+  padding: 5px 12px;
+  transition: background .14s ease, border-color .14s ease, color .14s ease, box-shadow .14s ease;
+}
+button {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+button:hover:not(:disabled) {
+  background: var(--bg-ctl-hover);
+  border-color: var(--border-ctl-hover);
+}
+button:active:not(:disabled) {
+  background: var(--bg-ctl-active);
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+input:not([type=checkbox]):focus, select:focus {
+  border-color: var(--border-ctl-hover);
+  border-bottom: 2px solid var(--accent);
+}
+input[type=number] { width: 96px; }
+select { padding: 5px 10px; }
+
+.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: transparent;
+  border-bottom-color: rgba(0, 0, 0, 0.18);
+  font-weight: 600;
+}
+.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: transparent;
+}
+.primary:active:not(:disabled) {
+  background: var(--accent-pressed);
+}
+
+.danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  border-bottom-color: var(--danger-border);
+}
+.danger:hover:not(:disabled) {
+  background: var(--danger-soft-hover);
+  border-color: var(--danger);
+}
+
+/* 状态胶囊 */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+}
+
+/* ===== 顶部通知提示条 ===== */
+#note {
+  position: sticky;
+  top: 8px;
+  z-index: 10;
+  padding: 10px 14px;
+  margin: 0 0 var(--space-2);
+  border-radius: var(--radius-sub);
+  border: 1px solid var(--warn-border);
+  background: var(--bg-card-solid);
+  color: var(--warn);
+  box-shadow: var(--shadow-elev);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 500;
+}
+#note:empty { display: none; }
+#note.ok {
+  color: var(--success);
+  border-color: var(--success-border);
+  background: var(--bg-card-solid);
+}
+
+/* ===== 登录卡片 ===== */
+#login {
+  max-width: 420px;
+  margin: 8vh auto 24px;
+  padding: 24px;
+  box-shadow: var(--shadow-elev);
+}
+#login h2 { font-size: 18px; margin-bottom: 4px; }
+#login input, #login button { width: 100%; margin: 12px 0 0; min-height: 38px; }
+#login p { margin-top: 10px; }
+#login .entry { display: flex; gap: var(--space-1); margin-top: 12px; }
+#login .entry input { min-width: 0; flex: 1; margin: 0; font-size: 15px; }
+#login .entry button { width: auto; margin: 0; font-size: 13px; padding: 6px 12px; }
+#login #tip { color: var(--warn); }
+
+/* ===== 6 页签导航栏（仿 Fluent 2 Segmented / Pivot 栏） ===== */
+nav.actions {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 0 var(--space-3);
+  padding: 4px;
+  background: var(--bg-toolbar);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+}
+nav.actions button {
+  flex: initial;
+  min-width: 0;
+  min-height: 34px;
+  padding: 6px 8px;
+  font-size: 13px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+nav.actions button:hover:not(.primary):not(:disabled) {
+  background: var(--bg-ctl-hover);
+  color: var(--text-primary);
+  border-color: transparent;
+}
+nav.actions button.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+/* ===== 实时监控 Hero 卡片（Fluent 2 语义表面 + 强调顶边） ===== */
+#hero {
+  background: var(--hero-bg);
+  border-color: var(--accent-border);
+  border-top: 3px solid var(--accent);
+  margin-top: 0;
+}
+#hero .sub { color: var(--text-secondary); margin: 0; }
+#state { font-size: 21px; font-weight: 600; margin: 4px 0; color: var(--text-primary); }
+#elapsed { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--accent-text); }
+#current { font-size: 14px; font-weight: 500; margin-top: 4px; }
+#stage { margin-top: 2px; }
+#bar {
+  height: 6px;
+  background: var(--bar-track);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  margin: 14px 0 8px;
+}
+#fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  border-radius: var(--radius-pill);
+  transition: width .3s ease;
+}
+#count, #percent { font-variant-numeric: tabular-nums; }
+#percent { font-size: 13px; color: var(--accent-text); }
+
+/* ===== 队列控制与远程暂停开关（仿 WinUI 3 设置行 + 滑动开关） ===== */
+.actions { margin: var(--space-2) 0 0; gap: var(--space-1); }
+.actions button { flex: 1 1 auto; }
+.hold {
+  margin: var(--space-2) 0 var(--space-1);
+  padding: 12px 14px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sub);
+  flex-wrap: nowrap;
+  gap: 14px;
+}
+.hold .sub { margin: 2px 0 0; }
+#hold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  min-width: 82px;
+  min-height: 30px;
+  border-radius: var(--radius-pill);
+  padding: 4px 10px 4px 5px;
+  border: 1px solid var(--toggle-off-border);
+  background: var(--toggle-off-bg);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+#hold::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--toggle-off-knob);
+  transition: background .16s ease, transform .16s ease;
+}
+#hold[aria-checked=true] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  flex-direction: row-reverse;
+  padding: 4px 5px 4px 10px;
+}
+#hold[aria-checked=true]::before {
+  background: var(--on-accent);
+}
+#hold:disabled { opacity: 0.5; }
+
+#schedule { font-size: 13px; font-weight: 500; margin-top: 10px; }
+#planInfo {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  border-left: 3px solid var(--accent);
+  padding: 6px 10px;
+  margin-top: 8px;
+  background: var(--bg-subcard);
+  border-radius: 0 var(--radius-ctl) var(--radius-ctl) 0;
+}
+
+/* ===== 今日账号与执行动态 ===== */
+.item {
+  border-top: 1px solid var(--divider);
+  padding: 10px 0;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+.item:first-child { border-top: 0; margin-top: var(--space-1); }
+.item b, #rows b { overflow-wrap: anywhere; min-width: 0; font-size: 13.5px; }
+.item span { font-size: 12.5px; color: var(--text-secondary); }
+.item .good, .item .bad, .item .now {
+  padding: 2px 8px;
+  border-radius: var(--radius-ctl);
+  font-size: 12px;
+  font-weight: 600;
+}
+.item .good { color: var(--success); background: var(--success-soft); }
+.item .bad { color: var(--danger); background: var(--danger-soft); }
+.item .now { color: var(--accent-text); background: var(--accent-soft); }
+.item button { font-size: 12.5px; min-height: 30px; padding: 4px 10px; }
+
+#log {
+  max-height: 460px;
+  overflow: auto;
+  font-variant-numeric: tabular-nums;
+  margin-top: var(--space-1);
+}
+#log p {
+  padding: 7px 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--divider);
+}
+#log p:last-child { border-bottom: 0; }
+
+details {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+summary {
+  cursor: pointer;
+  color: var(--accent-text);
+  font-weight: 500;
+}
+.attempt {
+  padding: 10px 12px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sub);
+  margin-top: 8px;
+}
+
+/* ===== 账号队列页 ===== */
+#rows { margin-top: var(--space-2); }
+.planGroup {
+  padding: 14px 0 10px;
+  border-top: 1px solid var(--divider);
+}
+.planGroup:first-child { border-top: 0; padding-top: 4px; }
+.planGroup .line { gap: 8px; }
+.pickTools {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.pickTools button {
+  font-size: 12px;
+  min-height: 28px;
+  padding: 3px 10px;
+}
+.queueLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  margin-top: 6px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sub);
+}
+.queueLine label {
+  flex: 1 1 260px;
+  min-width: 0;
+  gap: 10px;
+  margin: 0;
+  min-height: 36px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.queueLine label:has(:disabled) { opacity: 0.55; cursor: default; }
+.queueLine input { flex: none; margin: 0; width: 18px; height: 18px; }
+.queueLine small { display: block; margin-top: 2px; }
+.queueLine .queueNote { font-size: 13px; color: var(--text-secondary); font-weight: 400; }
+.queueTools { display: flex; flex-wrap: wrap; gap: 6px; }
+.queueTools button { font-size: 12px; padding: 4px 10px; min-height: 30px; }
+
+.runBar {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-card-solid);
+  border-top: 1px solid var(--divider);
+  padding: 12px 0 4px;
+  margin: 12px 0 0;
+  z-index: 4;
+}
+
+/* ===== 运行记录 / 健康检查 ===== */
+#checks p, #triggers p {
+  line-height: 1.65;
+  padding: 10px 12px;
+  margin-top: 8px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sub);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#history input[type=date] { min-height: 34px; }
+
+/* ===== 运行日志页 ===== */
+.filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: var(--space-2);
+}
+.filters label {
+  display: grid;
+  grid-template-columns: 100%;
+  gap: 4px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.filters select, .filters input {
+  min-width: 0;
+  width: 100%;
+  font-size: 13.5px;
+  font-weight: 400;
+  color: var(--text-primary);
+  padding: 6px 10px;
+}
+.logtools input { flex: 4 1 220px; min-width: 0; }
+.logStats { margin: 12px 0 8px; }
+#logLimit { color: var(--warn); }
+#logBox {
+  height: clamp(290px, 54vh, 720px);
+  overflow: auto;
+  background: var(--log-bg);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sub);
+  padding: 8px;
+  color: var(--log-text);
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  font: 12.5px/1.65 var(--font-mono);
+}
+.entrylog {
+  display: grid;
+  grid-template-columns: 74px 48px 164px 1fr;
+  padding: 5px 8px;
+  gap: 6px;
+  border-bottom: 1px solid var(--log-row-border);
+  border-radius: 3px;
+  overflow-wrap: anywhere;
+}
+.entrylog time { color: var(--log-time); }
+.entrylog b { color: var(--accent-text); }
+.entrylog.warn, .entrylog.warn b { color: var(--warn); background: var(--log-warn-bg); }
+.entrylog.error, .entrylog.error b { color: var(--danger); background: var(--log-err-bg); }
+.entrylog.ok b { color: var(--success); }
+#logPause[aria-pressed=true] {
+  background: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
+}
+
+/* ===== 全局设置与标准复选框 ===== */
+label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  font-size: 13.5px;
+}
+input[type=checkbox] {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.planSwitches, .planTimes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+.planSwitches label, .planTimes label {
+  margin: 0;
+  gap: 8px;
+  white-space: nowrap;
+}
+.planSwitches label { min-height: 34px; cursor: pointer; }
+.planTimes { margin: 14px 0 10px; }
+#bgiRow { margin: 12px 0 8px; }
+#planned { margin-top: 14px; }
+.planChoices { display: grid; gap: 4px; margin: 10px 0 6px; }
+.planChoices label {
+  gap: 10px;
+  margin: 0;
+  min-height: 34px;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  padding: 4px 8px;
+  border-radius: var(--radius-ctl);
+}
+.planChoices label:hover { background: var(--bg-subcard); }
+.planChoices input { flex: none; margin: 0; width: 18px; height: 18px; }
+.planChoices label:has(input:disabled) { color: var(--text-tertiary); }
+.planCount { font-size: 12.5px; color: var(--text-secondary); margin-top: 8px; }
+.save { margin-top: 14px; }
+
+/* ===== 仿 WinUI 3 Fluent 2 现代滑动开关（6 项 QQ 通知分类 + 定时/策略布尔开关） ===== */
+#noticeList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+}
+#noticeList .pickTools {
+  width: 100%;
+  justify-content: flex-end;
+  margin: 2px 0;
+}
+#noticeList label {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin: 0;
+  padding: 10px 14px;
+  min-height: 44px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-sub);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, opacity .14s ease;
+}
+#noticeList label:hover {
+  background: var(--bg-ctl-hover);
+  border-color: var(--border-ctl-hover);
+}
+#noticeList > label:first-child {
+  font-weight: 600;
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+#noticeList > label:last-child {
+  margin-top: 4px;
+}
+#noticeList label:has(input:disabled) {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* WinUI 3 40×20px 胶囊 ToggleSwitch 轨道与圆形滑块 */
+#noticeList input[type=checkbox],
+.planSwitches input[type=checkbox],
+#bgiRow input[type=checkbox],
+#makeup,
+#catchUp {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 20px;
+  min-height: 20px;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--toggle-off-border);
+  background: var(--toggle-off-bg);
+  cursor: pointer;
+  transition: background .16s ease, border-color .16s ease;
+}
+#noticeList input[type=checkbox]::after,
+.planSwitches input[type=checkbox]::after,
+#bgiRow input[type=checkbox]::after,
+#makeup::after,
+#catchUp::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--toggle-off-knob);
+  transition: transform .16s cubic-bezier(.4, 0, .2, 1), background .16s ease;
+}
+#noticeList input[type=checkbox]:hover:not(:disabled),
+.planSwitches input[type=checkbox]:hover:not(:disabled),
+#bgiRow input[type=checkbox]:hover:not(:disabled),
+#makeup:hover:not(:disabled),
+#catchUp:hover:not(:disabled) {
+  border-color: var(--text-primary);
+}
+#noticeList input[type=checkbox]:checked,
+.planSwitches input[type=checkbox]:checked,
+#bgiRow input[type=checkbox]:checked,
+#makeup:checked,
+#catchUp:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+#noticeList input[type=checkbox]:checked::after,
+.planSwitches input[type=checkbox]:checked::after,
+#bgiRow input[type=checkbox]:checked::after,
+#makeup:checked::after,
+#catchUp:checked::after {
+  transform: translateX(20px);
+  background: var(--on-accent);
+}
+#noticeList input[type=checkbox]:checked:hover:not(:disabled),
+.planSwitches input[type=checkbox]:checked:hover:not(:disabled),
+#bgiRow input[type=checkbox]:checked:hover:not(:disabled),
+#makeup:checked:hover:not(:disabled),
+#catchUp:checked:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+#noticeList input[type=checkbox]:disabled,
+.planSwitches input[type=checkbox]:disabled,
+#bgiRow input[type=checkbox]:disabled,
+#makeup:disabled,
+#catchUp:disabled {
+  cursor: not-allowed;
+}
+
+footer {
+  margin-top: 20px;
+  padding-bottom: 12px;
+  text-align: center;
+  color: var(--text-tertiary);
+}
+
+/* ===== 响应式适配（平板与手机竖屏零横滚、无挤压截断） ===== */
+@media (max-width: 820px) {
+  .planTimes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .planTimes label { display: grid; grid-template-columns: 7em minmax(0, 1fr); align-items: center; }
+  .planTimes input[type=time], .planTimes select { min-width: 0; width: 100%; max-width: none; }
+}
+
+@media (max-width: 760px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .entrylog {
+    grid-template-columns: 66px 40px 1fr;
+    font-size: 12px;
+    padding: 6px;
+    gap: 4px;
+  }
+  .entrylog span:last-child { grid-column: 1 / -1; }
+  .logtools input { flex-basis: 100%; }
+  .logtools button { flex: 1 1 44%; }
+  .item label { width: 100%; }
+  .item button { min-height: 36px; }
+}
+
+@media (max-width: 640px) {
+  nav.actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .queueTools { width: 100%; }
+  .queueTools button { flex: 1 1 auto; min-height: 36px; }
+  .runBar select, .runBar button { flex: 1 1 auto; }
+}
+
+@media (max-width: 550px) {
+  main { padding: 10px; }
+  header { padding: 10px 12px; }
+  section { padding: 14px; }
+  h1 { font-size: 15px; }
+  button, input, select { min-height: 38px; }
+  nav.actions button { font-size: 12.5px; padding: 6px 4px; min-height: 36px; }
+  .item { gap: 4px 8px; }
+  .item b { flex-basis: 100%; }
+  #login { padding: 18px; margin-top: 4vh; }
+  .planChoices label { min-height: 40px; }
+  .pickTools button { min-height: 34px; padding: 4px 10px; }
+  #noticeList label { padding: 10px 12px; }
+  #logBox { padding: 6px; }
+}
+
+@media (max-width: 440px) {
+  .planHeader { gap: 8px; }
+  .planSwitches { width: 100%; justify-content: space-between; }
+  .planTimes label { grid-template-columns: 6.2em minmax(0, 1fr); }
+  .hold { flex-wrap: wrap; }
+  .hold > div { flex: 1 1 100%; }
+  #hold { margin-left: auto; }
+}
+
+@media (max-width: 359px) {
+  .planTimes label { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+}
+</style></head><body><main>
+<header><div class="line"><b class="icon">星</b><h1>星缘巡航</h1><small>{{version}}</small></div><button id="exit" hidden>退出登录</button></header>
+<section id="login"><h2>连接桌面助手</h2><p class="sub">在电脑的「全局设置 → Web 控制」查看密码。</p>
+<form id="form"><div class="entry"><input type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" aria-label="访问密码" placeholder="Web 访问密码" required id="password"><button type="button" id="reveal">显示密码</button></div>
+<p id="tip" role="status" class="sub"></p><button class="primary" id="connect">连接</button></form>
+<p class="sub">仅在可信网络或证书有效的 HTTPS 地址登录。请使用独立密码。</p></section>
+<p role="status" id="note"></p>
+<div id="panel" hidden>
+<nav class="actions"><button data-page="live" class="primary">实时监控</button><button data-page="accounts">账号队列</button><button data-page="history">运行记录</button><button data-page="logs">运行日志</button><button data-page="health">健康检查</button><button data-page="settings">全局设置</button></nav>
+<div id="live">
+<section id="hero"><div class="line"><small id="scope" class="sub"></small><small id="stamp" class="sub"></small></div>
+<div class="line"><h2 id="state"></h2><b id="elapsed"></b></div><p id="current"></p><p id="stage" class="sub"></p><div id="bar"><div id="fill"></div></div><div class="line"><p id="count" class="sub"></p><b id="percent"></b></div></section>
+<section><div class="line"><h2>队列控制</h2><small id="plan"></small></div>
+<div class="actions"><button data-c="start" class="primary">一键联跑 · 选账号</button><button data-c="retry">补跑失败</button><button data-c="recover" hidden>恢复中断队列</button>
+<button data-c="skip">跳过当前</button><button data-c="stop" class="danger">停止队列</button></div>
+<div class="line hold"><div><b>暂停当前账号</b><p id="holdHint" class="sub">打开后请求安全退出，关闭后从当前账号重新执行。</p></div>
+<button id="hold" role="switch" aria-checked="false" aria-label="暂停当前账号" data-c="pause">关闭</button></div>
+<p class="sub">暂停不消耗重试或补跑次数。一键联跑可选账号和执行顺序，不会修改每日计划。</p><p id="schedule"></p><p id="planInfo" class="sub"></p></section>
+<div class="grid"><section><h2>今日账号</h2><div id="overview"></div></section><section><h2>执行动态</h2><p class="sub">本次启动以来的阶段变化，最新在前</p><div id="log"></div></section></div></div>
+<div id="accounts" hidden><section><div class="line"><h2>选择联跑账号</h2><button id="defaults"></button></div>
+<p class="sub">勾选仅用于本次联跑或补跑。强制联跑需在桌面端单独选账号，已成功的账号会跳过。箭头调整同游戏顺序并立即保存。点击分钟数可单独修改超时。</p>
+<div class="actions"><button id="all">全选</button><button id="gs">仅原神</button><button id="sr">仅星铁</button><button id="none">清空</button></div>
+<div id="rows"></div><div class="actions runBar"><select id="first" aria-label="本次顺序"><option>原神 → 星铁</option><option>星铁 → 原神</option></select><button id="selected" class="primary">联跑所选</button></div></section></div>
+<div id="history" hidden><section><div class="line"><h2>账号运行记录</h2><div><input id="day" type="date" aria-label="执行日期"> <button id="query">查询</button></div></div><div id="triggers"></div><div id="reports"></div></section><section><h2>QQ 推送记录</h2><div id="qq"></div></section></div>
+<section id="logs" hidden>
+<div class="line"><h2>运行日志</h2><small id="logSync" class="pill" aria-live="polite"></small></div>
+<div class="filters">
+<label>日志日期<input id="logDate" type="date"></label>
+<label>游戏<select id="logGame"><option value="">全部来源</option><option value="G">原神</option><option value="R">星铁</option><option value="Q">队列与通知</option></select></label>
+<label>账号<select id="logUser"><option value="">全部账号</option></select></label>
+<label>级别<select id="logLevel"><option value="">全部级别</option><option value="issue">警告和错误</option><option value="error">错误</option><option value="warn">警告</option><option value="ok">成功</option><option value="info">信息</option></select></label>
+</div>
+<div class="actions logtools"><input type="search" placeholder="搜索步骤、原因或 UID 尾号" aria-label="日志关键词" id="logSearch">
+<button id="logReset">回到今天</button><button id="logReload">刷新</button><button id="logPause" aria-pressed="false">暂停滚动</button><button class="primary" id="logSave" disabled>下载日志</button></div>
+<div class="line logStats"><small id="logCount"></small><small id="logLimit"></small></div>
+<div id="logBox" tabindex="0" role="region" aria-label="按时间排列的运行日志"></div>
+<p class="sub">自动跟随最新日志，上翻可暂停滚动，不影响游戏任务。仅显示可识别的脱敏事件，下载使用当前筛选条件。无账号标记的事件只在「全部账号」中显示。</p>
+</section>
+<div id="health" hidden><section><div class="line"><h2>自动化健康检查</h2><button id="inspect">重新检查</button></div>
+<p class="sub">检查当前设置、账号名单、进程与 BetterGI 日志，不启动任务。</p><div id="checks" aria-live="polite"></div></section></div>
+<div id="settings" hidden><div class="line"><small>每项分别保存，任务运行时只读</small><button id="reload">重新加载设置</button></div>
+<fieldset id="editor" disabled><section><div class="line planHeader"><h2>每日计划</h2>
+<div class="planSwitches"><label><input type="checkbox" id="enabled">启用定时</label><label><input type="checkbox" id="fixedTime">固定时间</label></div></div>
+<div class="planTimes"><label>开始时间 <input type="time" id="start"></label><label id="until">随机窗口截止 <input type="time" id="end"></label><label>执行顺序 <select id="mode" aria-label="每日执行顺序"></select></label></div>
+<label id="bgiRow"><input type="checkbox" id="bgi">含 BetterGI 日常</label>
+<div id="planned" aria-label="计划账号"></div>
+<div class="line"><h3>附加时段</h3><button id="add">＋ 添加时间</button></div><p class="sub">各时段共用以上账号，当天成功后不重复执行。</p><div id="slots"></div>
+<button class="primary save" id="savePlan">保存定时计划</button></section>
+<div class="grid"><section><h2>重试与补跑</h2>
+<label>每号失败重试次数 <input type="number" id="retries" min="0" max="3"></label>
+<label>默认超时（分钟） <input type="number" id="timeout" min="1" max="360"></label>
+<label><input type="checkbox" id="makeup">队列结束后，失败账号仅补跑一次</label>
+<label><input type="checkbox" id="catchUp">启动后补执行今日错过的计划</label>
+<button class="primary save" id="savePolicy">保存执行策略</button></section>
+<section><h2>QQ 通知</h2><p class="sub">推送目标及密钥由桌面端管理</p><div id="noticeList"></div><button class="primary save" id="saveNotices">保存通知开关</button></section></div></fieldset></div>
+</div><footer class="sub">星缘巡航 · 原铁日常助手 · Web 控制</footer>
+</main><script src="/sha.js"></script><script nonce="{{nonce}}">
+'use strict';
+const $=id=>document.getElementById(id),buttons=Array.from(document.querySelectorAll('[data-c]'));
+let key='',state=null,busy=false,timer,epoch=0;
+const field=$('password'),tip=$('tip');
+function mask(){field.type='password';$('reveal').textContent='显示密码'}
+$('reveal').onclick=()=>{if(field.type==='text')mask();else{field.type='text';$('reveal').textContent='隐藏密码'}};
+field.oninput=()=>{tip.textContent=field.value.trim()!==field.value?'登录时自动去除首尾空白。':''};
+function logout(){resetLogs();currentPage="live";for(const k of ["checks","triggers","planInfo","overview","rows","log","reports","qq","planned","slots","noticeList"])$(k).replaceChildren();$("day").value="";options=null;lastRows=lastOverview="";pickReady=false;statePlan=null;picks.clear();for(const t of tabs){$(t.dataset.page).hidden=t.dataset.page!=="live";t.classList.toggle("primary",t.dataset.page==="live")}epoch++;mask();tip.textContent='';key='';state=null;clearInterval(timer);timer=undefined;$('rows').replaceChildren();$('login').hidden=false;$('panel').hidden=$('exit').hidden=true;$('note').textContent='';$('password').value=''}
+async function api(data,renew=true){
+ const n=await fetch('/nonce',{signal:AbortSignal.timeout(9000),cache:'no-store'});
+ if(!n.ok)throw Error(n.status===429?'请求过多，请稍后再试':'无法获取验证信息');
+ const token=await n.text(),body=JSON.stringify(data);
+ const r=await fetch('/api',{signal:AbortSignal.timeout(35000),method:'POST',headers:{'Content-Type':'application/json','X-Challenge':token,'X-Proof':sha256.hmac(key,token+'\n'+body)},body});
+ if(r.status===410){if(renew && data.action==='status')return api(data,false);throw Error('验证已过期，请刷新重试')}
+ if(r.status===401){if(state)logout();else{key='';mask()}throw Error('密码不匹配，请在电脑端点击「复制生效密码」后重新粘贴，注意大小写。')}
+ if(r.status===403)throw Error('访问地址不匹配。请在桌面端「全局设置 → Web 控制」添加可信外部地址并应用设置。当前地址为 '+location.origin)
+ if(!r.ok && r.status!==409)throw Error('连接失败，请检查助手状态');
+ const result=await r.json();if(!r.ok)throw Error(result.message);return result
+}
+const tabs=[...document.querySelectorAll('[data-page]')],picks=new Set();
+let statePlan=null,pickReady=false,options=null,lastRows='',lastOverview='',currentPage='live',poll=null;
+function node(tag,text,cls){const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n}
+function check(parent,label,id,checked){
+ const line=node('label'),box=node('input');box.type='checkbox';box.checked=checked;box.value=id;
+ line.append(box,label);parent.append(line);return box
+}
+function duration(t){return Math.floor(t/60)+'分'+String(t%60).padStart(2,'0')+'秒'}
+function report(parent,r){
+ const line=node('div',null,'item'),s=r.held?(state.pausing?'收尾中':'已暂停'):r.now?'执行中':r.state;
+ line.append(node('b',(r.position&&state.active?'#'+r.position+'  ':'')+r.name),node('span',s,r.now?'now':s==='成功'?'good':/失败|超时|异常|中止|部分完成/.test(s)?'bad':''));
+ if(r.attempts||r.repairs||r.time)line.append(node('small',[r.time,'尝试 '+r.attempts+' 次','补跑 '+r.repairs+' 次','本轮 '+duration(r.seconds),r.totalSeconds>r.seconds?'今日累计 '+duration(r.totalSeconds):''].filter(Boolean).join(' · ')));
+ if(r.detail){const d=node('details');d.append(node('summary','查看结果与原因'),r.detail);line.append(d)}
+ if(r.history?.length){
+  const d=node('details');d.append(node('summary','历次尝试（'+r.history.length+'）'));
+  for(const v of [...r.history].reverse()){
+   const card=node('div',null,'attempt');
+   card.append(node('b',v.time+' · '+v.source+' · '+v.phase),node('p',v.state+' · '+duration(v.seconds)));
+   if(v.detail)card.append(node('small',v.detail));d.append(card)
+  }
+  line.append(d)
+ }
+ parent.append(line)
+}
+function queueName(r){return r.label+(r.note?' · '+r.note:'')}
+function selection(){
+ const games=[];
+ for(const rail of [false,true]){
+  const rows=state.rows.filter(r=>r.enabled&&r.rail===rail),n=rows.filter(r=>picks.has(r.id)).length;
+  const count=$(rail?'srCount':'gsCount');
+  if(count)count.textContent='已选 '+n+' / '+rows.length;
+  if(n)games.push(rail?'星铁':'原神')
+ }
+ if($('first').selectedIndex)games.reverse();
+ $('first').disabled=games.length<2;
+ if(!state.active)$('plan').textContent=games.join(' → ')||'未选账号';
+ $('selected').textContent='联跑所选（'+picks.size+'）';$('selected').disabled=!picks.size||state.busy||state.recover
+}
+$('first').onchange=selection;
+function show(x){
+ field.value='';mask();tip.textContent='';state=x;$('login').hidden=true;$('panel').hidden=$('exit').hidden=false;
+ for(const k of ['state','current','count','plan','stamp','stage'])$(k).textContent=x[k];
+ $('scope').textContent=x.active?(x.source||'当前队列')+' · '+x.index+' / '+x.total:'今日执行进度';
+ $('elapsed').textContent=x.elapsed?'已用 '+duration(x.elapsed)+(x.accountSeconds?' · 本号 '+duration(x.accountSeconds):''):'';
+ $('schedule').textContent='每日计划 · '+x.schedule; $('planInfo').textContent=x.planInfo;
+ $('percent').textContent=$('fill').style.width=x.percent+'%';$('defaults').textContent='默认 '+x.timeout+' 分钟';$('defaults').disabled=x.busy;
+ $('editor').disabled=x.busy||!options;
+ for(const b of buttons){let c=b.dataset.c;if(c==='pause'||c==='resume'){c=b.dataset.c=x.paused?'resume':'pause';b.setAttribute('aria-checked',String(x.paused));b.textContent=x.pausing?'收尾中':x.paused?'已开启':'关闭';b.disabled=!x.canPause;
+ $('holdHint').textContent=x.pausing?'正在等待安全退出，暂时不能继续。':x.paused?'关闭开关后继续执行，中断的账号从头重跑。':'打开后立即请求停止当前任务，安全退出后可继续。';continue}
+ if(c==='recover')b.hidden=!x.recover;
+ b.disabled=c==='recover'?!x.recover:c==='start'?x.busy||x.recover:c==='retry'?x.busy||x.recover||!x.failed:c==='skip'?!x.skippable:!x.active}
+ const ov=JSON.stringify([x.rows,x.active,x.log]);
+ if(ov!==lastOverview){
+ lastOverview=ov;$('log').replaceChildren(...(x.log.length?x.log:['暂无执行动态']).map(t=>node('p',t)));
+ $('overview').replaceChildren();for(const r of [...x.rows].sort((a,b)=>x.active?(a.position||999)-(b.position||999):0))report($('overview'),r)
+ }
+ if(statePlan!==x.planInfo){if(pickReady){picks.clear();lastRows=''}statePlan=x.planInfo}
+ if(!pickReady){
+  picks.clear();for(const r of x.rows)if(r.enabled&&r.preselect&&r.state!=='成功')picks.add(r.id);
+  $('first').selectedIndex=x.plan.startsWith('星铁')?1:0;pickReady=true;lastRows=''
+ }
+ for(const id of picks)if(!x.rows.some(r=>r.id===id&&r.enabled))picks.delete(id);
+ selection();const snap=JSON.stringify([x.rows,x.busy,x.version]);if(lastRows===snap)return;lastRows=snap;
+ const list=$('rows');list.replaceChildren();
+ for(const rail of [false,true]){
+  const rows=x.rows.filter(r=>r.rail===rail);if(!rows.length)continue;
+  const group=node('div',null,'planGroup'),head=node('div',null,'line'),tools=node('div',null,'pickTools'),count=node('small');
+  count.id=rail?'srCount':'gsCount';
+  head.append(node('h3',rail?'星穹铁道':'原神'),count,tools);group.append(head);list.append(group);
+  for(const value of [true,false]){
+   const b=node('button',value?'全选':'清空');b.disabled=!rows.some(r=>r.enabled);
+   b.onclick=()=>{for(const r of rows)if(r.enabled){if(value)picks.add(r.id);else picks.delete(r.id)}lastRows='';show(state)};tools.append(b)
+  }
+  for(const r of rows){
+   const i=x.rows.indexOf(r),line=node('div',null,'queueLine'),box=check(line,'',r.id,picks.has(r.id));
+   const title=node('span');title.append(node('b',r.label));
+   if(r.note)title.append(node('span',' · '+r.note,'queueNote'));
+   title.append(node('small',[r.tail,!r.enabled?'已禁用':r.renewOnly?'仅续期':'',r.state].filter(Boolean).join(' · ')));
+   box.parentElement.append(title);box.disabled=!r.enabled;
+   box.onchange=()=>{if(box.checked)picks.add(r.id);else picks.delete(r.id);selection()};
+   const actions=node('div',null,'queueTools'),t=node('button',(r.custom?'':'默认 ')+r.minutes+' 分钟');
+   t.disabled=x.busy;t.onclick=()=>adjust(r);actions.append(t);
+   for(const delta of [-1,1]){
+    const b=node('button',delta<0?'↑ 上移':'↓ 下移');b.disabled=x.busy||x.rows[i+delta]?.rail!==r.rail;
+    b.onclick=()=>{const ids=x.rows.map(a=>a.id);[ids[i],ids[i+delta]]=[ids[i+delta],ids[i]];update({action:'order',version:x.version,ids})};actions.append(b)
+   }
+   line.append(actions);group.append(line)
+  }
+ }
+ selection();
+ if(!x.rows.length)list.textContent='尚未配置账号'
+}
+const names={G:'原神',R:'星铁',Q:'队列'},levels={info:'信息',ok:'成功',error:'错误',warn:'警告'};
+let logData=[],logView=[],logVersion='',logRequest=0,logPending=false,held=false,logDay='',newCount=0,logNames=new Map();
+function resetLogs(){
+ logRequest++;logData=[];logView=[];logVersion=logDay='';logPending=held=false;newCount=0;logNames.clear();
+ for(const k of ['logBox','logUser','logSync','logCount','logLimit'])$(k).replaceChildren();
+ for(const k of ['logDate','logSearch','logGame','logLevel'])$(k).value='';
+ $('logSave').disabled=true;syncHold()
+}
+function syncHold(){
+ $('logPause').textContent=held?'继续滚动'+(newCount?' ('+newCount+')':''):'暂停滚动';
+ $('logPause').setAttribute('aria-pressed',String(held));
+}
+function logLabel(r){return logNames.get(r.id)||(names[r.game]+(r.tail?' · UID …'+r.tail:''))}
+function logUsers(){
+ const old=$('logUser').value,game=$('logGame').value;
+ logNames=new Map(state.rows.map(r=>[r.id,r.name]));
+ const ids=new Map(state.rows.map(r=>[r.id,r.rail?'R':'G']));
+ for(const r of logData)if(r.id&&!ids.has(r.id)){ids.set(r.id,r.game);logNames.set(r.id,logLabel(r))}
+ const select=$('logUser');select.replaceChildren(new Option('全部账号',''));
+ for(const [id,g] of ids)if(!game||game===g)select.add(new Option(logNames.get(id),id));
+ if([...select.options].some(o=>o.value===old))select.value=old
+}
+function formatLog(r){return [r.time,levels[r.level],logLabel(r),r.text].join('  ')}
+function drawLogs(){
+ const g=$('logGame').value,id=$('logUser').value,l=$('logLevel').value,q=$('logSearch').value.trim().toLowerCase();
+ logView=logData.filter(r=>(!g||r.game===g)&&(!id||id===r.id)&&(!l||r.level===l||l==='issue'&&['warn','error'].includes(r.level))&&(!q||formatLog(r).toLowerCase().includes(q)));
+ const count=k=>logView.filter(r=>r.level===k).length;
+ $('logCount').textContent='显示 '+logView.length+' / '+logData.length+' 条 · 错误 '+count('error')+' · 警告 '+count('warn');
+ $('logSave').disabled=!logView.length;
+ const box=$('logBox'),pos=box.scrollTop,frag=document.createDocumentFragment();
+ for(const r of logView){
+  const n=node('div',null,'entrylog '+r.level);
+  n.append(node('time',r.time),node('b',levels[r.level]),node('span',logLabel(r)),node('span',r.text));frag.append(n)
+ }
+ if(!logView.length)frag.append(node('p',logData.length?'没有符合筛选条件的日志':'当天暂无可显示的运行日志'));
+ box.replaceChildren(frag);box.scrollTop=held?pos:box.scrollHeight
+}
+async function loadLogs(force=false){
+ if(!state||currentPage!=='logs'||!key)return;
+ const today=state.today,field=$('logDate');if(field.max&&field.value===field.max&&field.max!==today&&!held)field.value=today;field.max=today;
+ if(!field.value)field.value=today;
+ const day=field.value;
+ if(!field.checkValidity()||day<'2000-01-01'){logRequest++;logPending=false;$('logSync').textContent='请选择有效日期';$('logSave').disabled=true;return}
+ if(day!==logDay){
+  logRequest++;logPending=false;logVersion='';logData=[];logDay=day;held=false;newCount=0;syncHold();logUsers();drawLogs();$('logLimit').textContent=''
+ }
+ if(logPending||(!force&&day!==today&&logVersion))return;
+ const req=++logRequest;logPending=true;
+ if(force||!logVersion)$('logSync').textContent='正在读取…';
+ try{
+  const data=await api({action:'logs',day,version:logVersion});
+  if(req!==logRequest||!state)return;
+  if(data.unchanged)$('logSave').disabled=!logView.length;
+  if(!data.unchanged){
+   if(held)newCount+=Math.max(0,data.lines.length-logData.length);
+   logData=data.lines;logVersion=data.version;logUsers();drawLogs();syncHold();
+   $('logLimit').textContent=[data.limited?'仅显示最近可读取的日志，最多 5000 条':'',data.unavailable?data.unavailable+' 个来源暂时不可读':''].filter(Boolean).join(' · ')
+  }
+  $('logSync').textContent=day===today?'实时 · '+state.stamp:'历史 · '+day
+ }catch(e){if(req===logRequest)$('logSync').textContent='读取失败 · '+e.message}
+ finally{if(req===logRequest)logPending=false}
+}
+$('logBox').onscroll=()=>{const b=$('logBox');if(!held&&currentPage==='logs'&&b.scrollTop+b.clientHeight<b.scrollHeight-16){held=true;syncHold()}};
+$('logPause').onclick=()=>{held=!held;newCount=0;syncHold();if(!held)$('logBox').scrollTop=$('logBox').scrollHeight};
+$('logReload').onclick=$('logDate').onchange=()=>loadLogs(true);
+$('logReset').onclick=()=>{resetLogs();loadLogs(true)};
+$('logGame').onchange=()=>{logUsers();drawLogs()};
+$('logUser').onchange=$('logLevel').onchange=$('logSearch').oninput=drawLogs;
+$('logSave').onclick=()=>{
+ if(!logView.length)return;
+ const text='\ufeff双游账号助手 · '+logDay+' · 脱敏运行日志\r\n'+logView.map(formatLog).join('\r\n');
+ const a=node('a');a.download='双游运行日志-'+logDay+'.txt';a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
+ document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+};
+
+function message(text,ok=false){$('note').textContent=text;$('note').className=ok?'ok':''}
+async function update(command){
+ if(!key)return;
+ if(busy){if(command)message('正在处理上一项操作，请稍后再试');return}
+ const id=epoch;
+ if(command){
+ busy=true;
+ try{
+ if(poll)await poll;
+ if(id!==epoch)return;
+ const result=await api(command);if(id!==epoch)return;
+ if(command.action==='options')renderOptions(result);
+ else if(command.action==='health')$('checks').replaceChildren(...result.checks.map(t=>node('p',t)));
+ else if(command.action==='history'){
+ $('triggers').replaceChildren(...result.triggers.map(t=>node('p',t)));
+ for(const k of ['reports','qq']){$(k).replaceChildren();if(!result[k].length)$(k).append(node('p','当天暂无记录','sub'))}
+ result.reports.forEach(r=>report($('reports'),r));for(const q of result.qq)$('qq').append(node('p',q.time+' · '+q.state+' · '+q.count+' 次'))
+ }else{
+ if(command.action==='policy'||command.action==='notices'||command.action==='plan'){
+ const latest=await api({action:'options'});if(id!==epoch)return;options=latest;if(command.action==='plan')pickReady=false
+ }else options=null;
+ }
+ message(result.message||'',true)
+ }catch(e){message(e.message);return}finally{busy=false}
+ if(command.action==='selected'||command.action==='retry'){tabs.find(t=>t.dataset.page==='live').click();message('已提交所选账号',true)}
+ }
+ if(poll||!key)return;
+ poll=(async()=>{
+ try{
+ const data=await api({action:'status'});if(id!==epoch)return;
+ if($("stamp").textContent.includes("连接中断"))message("");show(data);if(currentPage==='logs')loadLogs();if(!timer)timer=setInterval(()=>update(),2500)
+ }catch(e){message(e.message);if(state)$('stamp').textContent='连接中断 · 正在重试'}
+ finally{poll=null;$('connect').disabled=false;field.disabled=false}
+ })();await poll
+}
+for(const b of tabs)b.onclick=()=>{
+ if(busy)return;currentPage=b.dataset.page;
+ for(const tab of tabs){$(tab.dataset.page).hidden=tab!==b;tab.classList.toggle('primary',b===tab)}
+ message('');if(currentPage==='logs'){loadLogs(true);if(!held)drawLogs()}if(currentPage==='settings'&&!options)update({action:'options'});
+ if(currentPage==='health')$('inspect').click();
+ if(currentPage==='history'){$('day').max=state.today;if(!$('day').value)$('day').value=state.today;$('query').click()}
+};
+$('inspect').onclick=()=>update({action:'health'});
+$('query').onclick=()=>update({action:'history',day:$('day').value});
+for(const which of ['all','gs','sr','none'])$(which).onclick=()=>{
+ picks.clear();for(const r of state.rows)if(r.enabled&&(which==='all'||which===(r.rail?'sr':'gs')))picks.add(r.id);
+ lastRows='';show(state)
+};
+$('selected').onclick=()=>{
+ const rows=state.rows.filter(r=>r.enabled&&picks.has(r.id)).sort((a,b)=>(a.rail-b.rail)*($('first').selectedIndex?-1:1));
+ if(rows.length&&confirm('按以下顺序联跑？今日已成功的账号会跳过。\n'+rows.map(r=>(r.rail?'星铁':'原神')+' · '+queueName(r)+' '+r.tail).join('\n')))update({action:'selected',version:state.version,ids:rows.map(r=>r.id),run:state.run})
+};
+const modes=['仅原神','原神 → 星穹铁道','星穹铁道 → 原神','仅崩坏：星穹铁道'];
+function planVisibility(){
+ const selected=[$('mode').selectedIndex,...Array.from($('slots').querySelectorAll('select'),s=>s.selectedIndex)];
+ $('bgiRow').hidden=!selected.some(m=>m!==3);
+ for(const group of $('planned').children)group.hidden=!selected.some(m=>m!==(group.id==='railPlan'?0:3))
+}
+$('mode').onchange=planVisibility;
+function planChoices(o){
+ const chosen=new Set(o.plan.accounts),root=$('planned');root.replaceChildren();
+ for(const rail of [false,true]){
+  const title=rail?'星穹铁道账号 · 完整运行':'原神账号',group=node('div',null,'planGroup');
+  group.id=rail?'railPlan':'genshinPlan';group.setAttribute('role','group');group.setAttribute('aria-label',title);
+  const head=node('div',null,'line'),tools=node('div',null,'pickTools'),list=node('div',null,'planChoices'),count=node('p',null,'planCount');
+  count.setAttribute('aria-live','polite');head.append(node('h3',title),tools);
+  const help=rail?'按清单顺序运行，结束后退出游戏。此处的名单独立于手动批跑。':'仅影响定时任务。保存后，新增账号需要手动勾选。禁用账号不会执行。';
+  group.append(head,node('p',help,'sub'),list,count);root.append(group);
+  const available=[];
+  function updateCount(){
+   const n=available.filter(b=>b.checked).length;
+   count.textContent=available.length?'已选 '+n+' / '+available.length+(rail?' 个星铁账号':' 个可用账号，点击「保存定时计划」保存。'):
+    rail?'暂无星铁账号，请先完成登记。':'没有可用账号，请先在账号页添加或启用账号。'
+  }
+  for(const [index,r] of o.choices.filter(c=>c.rail===rail).entries()){
+   const title=(r.label||((rail?'星铁':'原神')+' '+(index+1)))+(r.note?' · '+r.note:'')+(!r.enabled?'（已禁用）':r.renewOnly?'（仅续期）':'');
+   const box=check(list,title,r.id,r.enabled&&chosen.has(r.id));
+   box.disabled=!r.enabled;box.onchange=updateCount;if(r.enabled)available.push(box)
+  }
+  for(const value of [true,false]){
+   const b=node('button',value?'全选':'清空');b.type='button';b.disabled=!available.length;
+   b.onclick=()=>{for(const box of available)box.checked=value;updateCount()};tools.append(b)
+  }
+  updateCount()
+ }
+}
+function modeSelect(n,i){n.replaceChildren(...modes.map(m=>node('option',m)));n.selectedIndex=i}
+function addSlot(time='',mode=1){
+ const line=node('div',null,'actions'),t=node('input'),m=node('select'),del=node('button','移除','danger');
+ t.type='time';t.value=time;modeSelect(m,mode);m.onchange=planVisibility;del.onclick=()=>{line.remove();planVisibility()};line.append(t,m,del);$('slots').append(line);planVisibility()
+}
+$('add').onclick=()=>addSlot();$('fixedTime').onchange=()=>$('until').hidden=$('fixedTime').checked;
+const noticeCats=[['queueStart','队列启动提醒'],['singleSuccess','单号完成通知'],['failureAlert','失败 / 异常 / 超时告警'],['perGameReport','单游戏批量 / 分游戏报告'],['dualSummary','双游联跑总汇总'],['manualStopSkip','手动停止 / 跳过通知']];
+const alertSummarySet=new Set(['failureAlert','perGameReport','dualSummary']);
+function renderOptions(o){
+ options=o;const p=o.plan;
+ for(const k of ['enabled','fixedTime','bgi'])$(k).checked=p[k];
+ for(const k of ['start','end'])$(k).value=p[k];$('fixedTime').onchange();modeSelect($('mode'),p.mode);
+ planChoices(o);
+ $('slots').replaceChildren();for(const s of p.slots)addSlot(s.time,s.mode);planVisibility();
+ for(const k of ['makeup','catchUp'])$(k).checked=o.policy[k];
+ for(const k of ['timeout','retries'])$(k).value=o.policy[k];
+ const nl=$('noticeList');nl.replaceChildren();
+ const master=check(nl,'启用 QQ 通知（总开关）','enabled',o.notices.enabled);
+ const tools=node('div',null,'pickTools');
+ const catBoxes=[];
+ const bAll=node('button','全选');bAll.type='button';
+ bAll.onclick=()=>{for(const b of catBoxes)b.checked=true};
+ const bAlert=node('button','仅异常与汇总');bAlert.type='button';
+ bAlert.onclick=()=>{for(const b of catBoxes)b.checked=alertSummarySet.has(b.value)};
+ tools.append(bAll,bAlert);nl.append(tools);
+ for(const [k,v] of noticeCats)catBoxes.push(check(nl,v,k,o.notices[k]));
+ check(nl,'报告中显示成功账号逐号明细','details',o.notices.details);
+ function syncNoticeDisabled(){const off=!master.checked;for(const b of catBoxes)b.disabled=off;bAll.disabled=off;bAlert.disabled=off}
+ master.onchange=syncNoticeDisabled;syncNoticeDisabled();
+ $('editor').disabled=state.busy
+}
+$('reload').onclick=()=>update({action:'options'});
+function save(action,data){if(options&&confirm('确认保存到桌面助手？'))update({action,version:options.version,[action]:data})}
+$('savePlan').onclick=()=>save('plan',{enabled:$('enabled').checked,fixedTime:$('fixedTime').checked,bgi:$('bgi').checked,start:$('start').value,end:$('fixedTime').checked?$('start').value:$('end').value,mode:$('mode').selectedIndex,
+ accounts:[...$('planned').querySelectorAll('input:checked:not([disabled])')].map(b=>b.value),slots:[...$('slots').children].map(l=>({Time:l.children[0].value,Mode:l.children[1].selectedIndex}))});
+$('savePolicy').onclick=()=>{
+ for(const k of ['retries','timeout'])if(!$(k).value||!$(k).reportValidity())return message('重试次数为 0～3，超时为 1～360 分钟');
+ save('policy',{retries:+$('retries').value,timeout:+$('timeout').value,makeup:$('makeup').checked,catchUp:$('catchUp').checked})
+};
+$('saveNotices').onclick=()=>save('notices',Object.fromEntries([...$('noticeList').querySelectorAll('input')].map(b=>[b.value,b.checked])));
+$('form').onsubmit=e=>{
+ e.preventDefault();if(busy)return;
+ const entered=field.value.trim();
+ if(entered.length<12||entered.length>100){tip.textContent='密码应为 12～100 个字符，请检查复制是否完整。';return}
+ key=entered;field.disabled=true;$('connect').disabled=true;tip.textContent='';$('note').textContent='';update()
+};
+$('exit').onclick=logout;
+for(const b of buttons)b.onclick=()=>{if(!state||busy)return;const action=b.dataset.c;
+ if(action==='start'){tabs.find(t=>t.dataset.page==='accounts').click();$('accounts').scrollIntoView();return}
+ if(action==='retry'){
+  const rows=state.rows.filter(r=>r.enabled&&r.failed&&picks.has(r.id)).sort((a,b)=>(a.rail-b.rail)*($('first').selectedIndex?-1:1));
+  if(!rows.length){tabs.find(t=>t.dataset.page==='accounts').click();message('请先勾选要补跑的失败账号，再回到实时监控点「补跑失败」。');return}
+  if(confirm('仅补跑以下已勾选的失败账号？\n'+rows.map(r=>(r.rail?'星铁':'原神')+' · '+queueName(r)+' '+r.tail).join('\n')))update({action,run:state.run,version:state.version,ids:rows.map(r=>r.id)});
+  return
+ }
+ if(action==='pause'||action==='resume'){b.disabled=true;update({action,run:state.run});return}
+ if(confirm('确认'+b.textContent+'？'))update({action,run:state.run})};
+function adjust(row){
+ const input=prompt(row?queueName(row)+'  ·  1～360 分钟，填 0 恢复默认':'默认超时  ·  1～360 分钟',String(row?row.minutes:state.timeout));
+ if(input===null)return;
+ if(!/^\d{1,3}$/.test(input)||+input>360||(!row&&+input===0)){alert('请输入有效的整数分钟');return}
+ update({action:'timeout',version:state.version,id:row?row.id:'default',minutes:+input})
+}
+$('defaults').onclick=()=>adjust(null)
+</script></body></html>

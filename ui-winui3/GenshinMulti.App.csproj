@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <RootNamespace>GenshinMulti.App</RootNamespace>
+    <AssemblyName>GenshinMulti.App</AssemblyName>
+    <!-- 设置页「关于」显示的真实版本号 -->
+    <Version>3.3.6</Version>
+    <InformationalVersion>V3.3.6</InformationalVersion>
+    <UseWinUI>true</UseWinUI>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 2026-12-10 图标更换：exe 嵌入图标（桌面快捷方式/任务栏显示派蒙图标，而非默认白图标） -->
+    <ApplicationIcon>Assets\app-icon.ico</ApplicationIcon>
+
+    <!-- 单平台 x64；<Platform> 写死保证裸 dotnet build 也走 x64 -->
+    <Platforms>x64</Platforms>
+    <Platform>x64</Platform>
+    <PlatformTarget>x64</PlatformTarget>
+
+    <!-- unpackaged + 自包含 WindowsAppSDK + 自包含 .NET -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <!-- 必须 true：官方修复 PriGen(ExpandPriContent/Pri.Tasks.dll) 在纯 CLI 下找不到 VS 工具链的方案 -->
+    <EnableMsixTooling>true</EnableMsixTooling>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+
+    <!-- 自定义 Main（App.xaml.cs）：在 XAML 初始化前做异常兜底/命令行解析/工程根判定 -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- WinUI3 XAML + PowerShell SDK 均不可裁剪 -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 2026-12-10 阶段B：升级到 nuget 当前最新稳定正式版（排除 preview/rc/experimental） -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <!-- WinUI3 无 NotifyIcon；托盘图标（显示主窗口/紧急停止/退出）。2026-12-10 阶段B：
+         随 net10.0 TFM 升到 2.4.1（net10.0-windows 线的稳定版）。 -->
+    <PackageReference Include="H.NotifyIcon.WinUI" Version="2.4.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\core\GenshinMulti.Core.csproj" />
+    <ProjectReference Include="..\web\Dual.Web.csproj" /><ProjectReference Include="..\vault\Dual.Vault.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 托盘图标必须是 .ico：H.NotifyIcon 转 System.Drawing.Icon，PNG 会炸（实测） -->
+    <Content Include="Assets\app-title.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="Assets\app-icon.ico">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
+</Project>
+
+
+
+
+

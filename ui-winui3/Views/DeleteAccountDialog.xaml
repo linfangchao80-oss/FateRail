@@ -1,0 +1,27 @@
+<ContentDialog
+    x:Class="GenshinMulti.App.Views.DeleteAccountDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="删除账号"
+    PrimaryButtonText="删除"
+    CloseButtonText="取消"
+    DefaultButton="Close">
+
+    <!-- 删除确认（对齐旧 WPF DeleteConfirmWindow）：后果说明 + 「同时删除凭证快照文件」
+         CheckBox（默认不勾，保守）。勾选删快照时明确提示不可恢复。 -->
+    <StackPanel Spacing="12">
+        <TextBlock x:Name="TxtQuestion" FontSize="14" FontWeight="SemiBold"
+                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" TextWrapping="Wrap" />
+        <CheckBox x:Name="ChkDeleteSnapshot" IsChecked="False"
+                  Content="同时删除凭证快照文件" />
+        <TextBlock x:Name="TxtSnapshotFile" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+        <Border Style="{StaticResource WarnBannerStyle}"
+                Background="{ThemeResource AppDangerSubtleBrush}"
+                BorderBrush="{ThemeResource AppDangerBorderBrush}">
+            <TextBlock x:Name="TxtWarning" Foreground="{ThemeResource AppDangerBrush}" TextWrapping="Wrap" FontSize="12"
+                       Text="勾选后凭证快照文件将被一并删除：快照删除后需要重新捕获，且不可恢复。" />
+        </Border>
+        <TextBlock x:Name="TxtNote" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                   Text="账号删除后不可恢复；保存前会自动备份 accounts.json。" />
+    </StackPanel>
+</ContentDialog>
