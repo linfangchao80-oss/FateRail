@@ -275,37 +275,44 @@ public sealed partial class RailPanel
     /// 优先取 UidBox 的纯数字 UID，取不到则用账号下拉当前选中账号的 UID，都没有则不调用后端。</summary>
     private async void StopButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_runAllActive)
+        try
         {
-            // 批跑运行中：只停「当前正在跑的账号」的小助手任务，不杀批跑进程（详见 StopRunAllCurrentAsync）
-            await StopRunAllCurrentAsync();
-            return;
-        }
-        var uid = UidBox.Text?.Trim();
-        if (string.IsNullOrEmpty(uid) || !Regex.IsMatch(uid, @"^\d+$"))
-        {
-            // UidBox 空/非数字 → 回退账号下拉当前选中（两者本应保持同步）
-            var sel = AccountBox.SelectedIndex;
-            uid = sel >= 0 && sel < _accounts.Count ? _accounts[sel].Uid : null;
-        }
-        if (string.IsNullOrEmpty(uid) || !Regex.IsMatch(uid, @"^\d+$"))
-        {
-            AppendLog("[停止] 请先选择要停止的账号（UID 为空或非数字，账号下拉也未选中）——未调用后端");
-            return;
-        }
-        var acct = FindAccountByUid(uid);
-        var instLabel = acct is null ? "（未知）" : DescribeInstanceForLog(acct);
-        AppendLog($"[停止] 对账号 uid={uid}（实例：{instLabel}）发送停止指令：m7a --control current stop（不 kill 进程）");
-        await Task.Run(async () =>
-        {
-            var code = await RunPwshAsync(new[]
+            if (_runAllActive)
             {
-                "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                Path.Combine(_root, "core", "Handoff.ps1"), "-Stop", "-TargetUid", uid
-            }, "Stop");
-            AppendLog($"[Stop] 结束 exit={code}");
-        });
-        if(!scheduleOnly)_ = RefreshAssistantIdleAsync();
+                // 批跑运行中：只停「当前正在跑的账号」的小助手任务，不杀批跑进程（详见 StopRunAllCurrentAsync）
+                await StopRunAllCurrentAsync();
+                return;
+            }
+            var uid = UidBox.Text?.Trim();
+            if (string.IsNullOrEmpty(uid) || !Regex.IsMatch(uid, @"^\d+$"))
+            {
+                // UidBox 空/非数字 → 回退账号下拉当前选中（两者本应保持同步）
+                var sel = AccountBox.SelectedIndex;
+                uid = sel >= 0 && sel < _accounts.Count ? _accounts[sel].Uid : null;
+            }
+            if (string.IsNullOrEmpty(uid) || !Regex.IsMatch(uid, @"^\d+$"))
+            {
+                AppendLog("[停止] 请先选择要停止的账号（UID 为空或非数字，账号下拉也未选中）——未调用后端");
+                return;
+            }
+            var acct = FindAccountByUid(uid);
+            var instLabel = acct is null ? "（未知）" : DescribeInstanceForLog(acct);
+            AppendLog($"[停止] 对账号 uid={uid}（实例：{instLabel}）发送停止指令：m7a --control current stop（不 kill 进程）");
+            await Task.Run(async () =>
+            {
+                var code = await RunPwshAsync(new[]
+                {
+                    "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    Path.Combine(_root, "core", "Handoff.ps1"), "-Stop", "-TargetUid", uid
+                }, "Stop");
+                AppendLog($"[Stop] 结束 exit={code}");
+            });
+            if(!scheduleOnly)_ = RefreshAssistantIdleAsync();
+        }
+        catch (Exception ex)
+        {
+            GenshinMulti.App.App.CrashLog("星铁停止按钮", ex);
+        }
     }
 
     /// <summary>

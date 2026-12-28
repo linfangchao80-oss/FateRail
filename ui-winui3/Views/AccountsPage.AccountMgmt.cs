@@ -304,15 +304,29 @@ public sealed partial class AccountsPage
     /// <summary>右键菜单「编辑」：作用于右键的那行（RightTapped 已先选中）。</summary>
     private async void RowMenuEdit_Click(object sender, RoutedEventArgs e)
     {
-        if (!await EnsureAccountEditableAsync()) return;
-        EditAccount_Click(sender, e);
+        try
+        {
+            if (!await EnsureAccountEditableAsync()) return;
+            EditAccount_Click(sender, e);
+        }
+        catch (Exception ex)
+        {
+            App.CrashLog("右键菜单编辑账号", ex);
+        }
     }
 
     /// <summary>右键菜单「启用/禁用」：作用于右键的那行（RightTapped 已先选中）。</summary>
     private async void RowMenuToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (!await EnsureAccountEditableAsync()) return;
-        ToggleAccount_Click(sender, e);
+        try
+        {
+            if (!await EnsureAccountEditableAsync()) return;
+            ToggleAccount_Click(sender, e);
+        }
+        catch (Exception ex)
+        {
+            App.CrashLog("右键菜单启用禁用账号", ex);
+        }
     }
 
     /// <summary>右键菜单「删除」：走与行内按钮相同的删除流程（作用于右键的那行）。</summary>

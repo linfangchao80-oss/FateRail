@@ -2,7 +2,6 @@ using Dual.Web;
 using GenshinMulti.App.Services;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.IO;
 using Microsoft.UI.Xaml;
 namespace GenshinMulti.App;
 

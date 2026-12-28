@@ -1,10 +1,8 @@
 using GenshinMulti.App.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
 using System.IO;
 using System.Text.Json;
-using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
 
