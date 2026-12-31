@@ -14,7 +14,7 @@ public static class SettingsUiHelpers
 {
     // ── 掩码 ───────────────────────────────────────────────────────────
 
-    /// <summary>AppId / 群 OpenId 掩码：前 4 + *** + 后 3（例 1020***001、ABCD***123）。</summary>
+    /// <summary>AppId / 群 OpenId 掩码：前 4 + *** + 后 3（例 1906***854、7F71***561）。</summary>
     public static string MaskId(string? s)
     {
         if (string.IsNullOrEmpty(s)) return "（空）";
@@ -83,7 +83,7 @@ public static class SettingsUiHelpers
         if (errCode is 11255 or 40011028 || m.Contains("群号", StringComparison.Ordinal) || m.Contains("openid", StringComparison.OrdinalIgnoreCase))
         {
             sb.AppendLine("· 群 OpenId ≠ QQ 群号：填群号会报「11255 / 40011028 请求的资源不存在」。");
-            sb.AppendLine("  OpenId 是平台内部 ID（32 位十六进制，形如 ABCD***123），且与 AppID 绑定、不同机器人不可混用。");
+            sb.AppendLine("  OpenId 是平台内部 ID（32 位十六进制，形如 7F71***561），且与 AppID 绑定、不同机器人不可混用。");
             sb.AppendLine("  OpenId 没有查询接口，推荐用 MiyoQian 等工具的「绑定群聊」功能获取，不要自己监听 WebSocket。");
         }
         if (errCode == 11244)

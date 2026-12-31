@@ -4,17 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v3.3.7)'
+        description: 'Release tag (e.g. v3.4.0)'
         required: true
-        default: 'v3.3.7'
+        default: 'v3.4.0'
       publish:
         description: 'Publish release immediately (unmark draft)'
         type: boolean
         required: false
         default: true
-  push:
-    tags:
-      - 'v*'
 
 permissions:
   contents: write
@@ -31,20 +28,12 @@ jobs:
         id: meta
         shell: pwsh
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "${{ inputs.tag }}".Trim()
-          } else {
-            "${{ github.ref_name }}".Trim()
-          }
+          $tag = "${{ inputs.tag }}".Trim()
           if (-not $tag.StartsWith('v')) {
             throw "Release tag must start with 'v', got: $tag"
           }
           $appVer = $tag.Substring(1)
-          $shouldPublish = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            "${{ inputs.publish }}"
-          } else {
-            "true"
-          }
+          $shouldPublish = "${{ inputs.publish }}"
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "app_ver=$appVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "publish=$shouldPublish" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -55,9 +44,10 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Run queue-tests
+      - name: Run core-tests and queue-tests
         shell: pwsh
         run: |
+          dotnet run --project core-tests\GenshinMulti.CoreTests.csproj -c Release
           dotnet run --project queue-tests\queue-tests.csproj -c Release
 
       - name: Publish WinUI 3 app (Release x64 self-contained)
@@ -68,35 +58,30 @@ jobs:
           if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
           dotnet publish ui-winui3\GenshinMulti.App.csproj `
             -c Release `
+            -r win-x64 `
+            --self-contained true `
             -p:Platform=x64 `
+            -p:WindowsPackageType=None `
+            -p:WindowsAppSDKSelfContained=true `
+            -p:PublishTrimmed=false `
+            -p:PublishSingleFile=false `
             -p:Version=$appVer `
             -p:InformationalVersion="V$appVer" `
             -p:FileVersion="$appVer.0" `
             -o $publishDir
           if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit $LASTEXITCODE" }
 
-          # Purity & integrity audit before packaging
-          $required = @(
-            'GenshinMulti.App.exe',
-            'Assets\app-icon.ico',
-            'Assets\app-title.png'
-          )
-          foreach ($rel in $required) {
-            $full = Join-Path $publishDir $rel
-            if (-not (Test-Path $full)) { throw "Missing required published file: $rel" }
+          foreach ($rel in @('GenshinMulti.App.exe', 'Assets\app-icon.ico', 'Assets\app-title.png')) {
+            if (-not (Test-Path (Join-Path $publishDir $rel))) { throw "Missing required published file: $rel" }
           }
           $forbidden = Get-ChildItem -Path $publishDir -Recurse -File | Where-Object {
-            $_.Name -in @('accounts.json', 'app-settings.json', 'automation.json', 'vault.json') -or
-            $_.Extension -in @('.lkcred', '.pdb')
+            $_.Name.ToLowerInvariant() -in @('accounts.json', 'app-settings.json', 'automation.json', 'vault.json', 'login-holds.json') -or
+            $_.Extension.ToLowerInvariant() -in @('.lkcred', '.txn', '.pending') -or
+            $_.Name.ToLowerInvariant() -like '*test*'
           }
           if ($forbidden) {
-            # Remove .pdb files (also excluded in .iss), fail on any unexpected user data file
-            $nonPdb = $forbidden | Where-Object { $_.Extension -ne '.pdb' }
-            if ($nonPdb) {
-              throw ("Forbidden user data files found in publish output: " + (($nonPdb | Select-Object -ExpandProperty Name) -join ', '))
-            }
+            throw ("Forbidden files found in publish output: " + (($forbidden | Select-Object -ExpandProperty Name) -join ', '))
           }
-          Write-Host ("Published files: " + (Get-ChildItem -Path $publishDir -Recurse -File).Count)
 
       - name: Download official VC++ x64 redistributable and PowerShell 7.7.1 portable
         shell: pwsh
@@ -107,19 +92,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path $redistDir, $pwshDir | Out-Null
 
           $vcPath = Join-Path $redistDir "VC_redist.x64.exe"
-          Write-Host "Downloading VC_redist.x64.exe..."
           curl.exe -fSL --retry 3 --retry-delay 3 -o $vcPath "https://aka.ms/vs/17/release/vc_redist.x64.exe"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vcPath)) { throw "Failed to download VC_redist.x64.exe" }
 
           $pwshZip = Join-Path $env:RUNNER_TEMP "PowerShell-7.7.1-win-x64.zip"
-          Write-Host "Downloading PowerShell-7.7.1-win-x64.zip..."
           curl.exe -fSL --retry 3 --retry-delay 3 -o $pwshZip "https://github.com/PowerShell/PowerShell/releases/download/v7.7.1/PowerShell-7.7.1-win-x64.zip"
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pwshZip)) { throw "Failed to download PowerShell 7.7.1 zip" }
 
           Expand-Archive -Path $pwshZip -DestinationPath $pwshDir -Force
           Remove-Item $pwshZip -Force
           if (-not (Test-Path (Join-Path $pwshDir "pwsh.exe"))) { throw "pwsh.exe not found after extract" }
-          Write-Host ("Portable pwsh verified: " + (& (Join-Path $pwshDir "pwsh.exe") -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'))
 
       - name: Ensure Inno Setup 6 is installed
         id: inno
@@ -136,7 +118,6 @@ jobs:
           }
           if (-not $iscc) { throw "ISCC.exe not found after installation" }
           "iscc=$iscc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          Write-Host "Using ISCC: $iscc"
 
       - name: Build Windows x64 Installer with Inno Setup 6
         shell: pwsh
@@ -160,20 +141,16 @@ jobs:
             "/DVcRedistFile=$vcRedist" `
             "/DOutputDirPath=$outDir" `
             "/DOutputBaseName=$baseName" `
-            "installer\Build-FateRail-V337.iss"
+            "installer\Build-FateRail-V340.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit $LASTEXITCODE" }
 
           $exePath = Join-Path $outDir "$baseName.exe"
           if (-not (Test-Path $exePath)) { throw "Installer exe not found at $exePath" }
-          $size = (Get-Item $exePath).Length
           $hash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
           $shaPath = Join-Path $outDir "SHA256.txt"
           [System.IO.File]::WriteAllText($shaPath, "$hash  $baseName.exe`r`n", (New-Object System.Text.UTF8Encoding($false)))
 
-          Write-Host ("Built installer: $baseName.exe ({0:N2} MB, {1} bytes)" -f ($size / 1MB), $size)
-          Write-Host ("SHA256: $hash")
-
-      - name: Upload installer & SHA256 to GitHub Release and publish
+      - name: Upload installer & SHA256 to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
@@ -189,70 +166,32 @@ jobs:
           $shaPath = Join-Path $outDir "SHA256.txt"
           $shaLine = (Get-Content -LiteralPath $shaPath -Raw -Encoding UTF8).Trim()
 
-          $notesLines = @(
-            "## 星缘巡航（FateRail）V$appVer · Windows x64 正式版",
+          $notes = @(
+            "## 星缘巡航（FateRail）V$appVer · Windows x64 融合正式版",
             '',
-            '融合《原神》与《崩坏：星穹铁道》的多账号日常自动化调度助手，本次版本带来全双端 Fluent 2 视觉重构与全新品牌图标。',
-            '',
-            '### 本版亮点',
-            '- **WinUI 3 + WebUI 双端 Fluent 2 视觉统一**：全新 `Styles/Theme.xaml` 公共资源字典，支持跟随系统深浅色自动切换，统一采用低饱和度**暮岚蓝紫（Slate Indigo）**强调色与 `8px / 6px / 4px` 规范层级。',
-            '- **WebUI 现代滑动开关 & 响应式适配**：6 项 QQ 机器人通知分类开关及远程控制区全面升级为仿 WinUI 3 胶囊滑动开关，同时优化桌面宽屏与手机竖屏体验。',
-            '- **全新「纠缠之缘 × 星轨专票」软件图标**：Windows 11 Fluent 2 圆角方矩形多分辨率图标（`16px–256px`），适配任务栏、托盘与高 DPI 标题栏。',
-            '- **品牌升级**：正式更名为 **星缘巡航（FateRail）**，保持底层配置目录与旧版数据完整兼容。',
-            '- **纯净包安全审计**：内置自包含 .NET 10、Windows App SDK 与 PowerShell 7.7.1 运行时，零个人账号/凭证/日志打包，升级覆盖保留已有配置与凭证库。',
+            '深度融合双游统一视觉交互体验与全链路底层稳定性及登录保护加固。',
             '',
             '### 文件校验（SHA256）',
             '```text',
             $shaLine,
             '```'
-          )
-          $notes = ($notesLines -join "`n") + "`n"
+          ) -join "`n"
           $notesFile = Join-Path $outDir "release-notes.md"
-          [System.IO.File]::WriteAllText($notesFile, $notes, (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText($notesFile, $notes + "`n", (New-Object System.Text.UTF8Encoding($false)))
 
-          # Check whether release (draft or published) already exists for this tag
           $ErrorActionPreference = 'Continue'
-          $relJson = (& gh release view $tag -R $repo --json databaseId,isDraft,assets 2>$null) -join "`n"
-          $exists = ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($relJson))
+          & gh release view $tag -R $repo > $null 2>&1
+          $exists = ($LASTEXITCODE -eq 0)
           $ErrorActionPreference = 'Stop'
 
-          if ($exists) {
-            $rel = $relJson | ConvertFrom-Json
-            Write-Host ("Found existing release id=$($rel.databaseId) isDraft=$($rel.isDraft)")
-            # Remove any stale/incomplete assets matching our target names
-            $apiAssets = (& gh api "repos/$repo/releases/$($rel.databaseId)/assets") -join "`n" | ConvertFrom-Json
-            foreach ($a in $apiAssets) {
-              if ($a.name -in @("$baseName.exe", "SHA256.txt")) {
-                Write-Host "Deleting existing/stale asset id=$($a.id) name=$($a.name) state=$($a.state)"
-                & gh api -X DELETE "repos/$repo/releases/assets/$($a.id)" | Out-Null
-              }
-            }
-          } else {
-            Write-Host "Creating draft release $tag..."
-            & gh release create $tag `
-              -R $repo `
-              --draft `
-              --target "${{ github.sha }}" `
-              --title "星缘巡航 FateRail V$appVer" `
-              --notes-file $notesFile
+          if (-not $exists) {
+            & gh release create $tag -R $repo --draft --target "${{ github.sha }}" --title "星缘巡航 FateRail V$appVer" --notes-file $notesFile
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }
-
-          Write-Host "Uploading $baseName.exe and SHA256.txt..."
           & gh release upload $tag $exePath $shaPath --clobber -R $repo
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
 
-          $editArgs = @(
-            'release', 'edit', $tag,
-            '-R', $repo,
-            '--title', "星缘巡航 FateRail V$appVer",
-            '--notes-file', $notesFile
-          )
-          if ($shouldPublish) {
-            $editArgs += '--draft=false'
-          }
+          $editArgs = @('release', 'edit', $tag, '-R', $repo, '--title', "星缘巡航 FateRail V$appVer", '--notes-file', $notesFile)
+          if ($shouldPublish) { $editArgs += '--draft=false' }
           & gh @editArgs
           if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
-
-          Write-Host "=== FINAL RELEASE ==="
-          & gh release view $tag -R $repo --json tagName,name,isDraft,url,assets

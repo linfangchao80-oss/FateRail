@@ -27,8 +27,13 @@
             </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
 
-        <!-- MaxWidth 限宽：最大化时不把卡片摊到全屏宽度（设置页保持“内容自然高度 + 下方留白”） -->
-        <StackPanel Padding="24,16,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
+        <!-- 贴左自适应铺展：宽屏下最高 1200px 且紧贴左侧导航栏，彻底告别左侧大空位 -->
+        <Grid x:Name="ScheduleRootGrid" Padding="24,16,24,24" HorizontalAlignment="Stretch" SizeChanged="ScheduleRootGrid_SizeChanged">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch">
             <TextBlock Text="原神与星穹铁道共用。开机自启动即时生效，定时计划请点击底部的「应用」。"
                        Style="{StaticResource CardBodyStyle}" />
 
@@ -113,38 +118,53 @@
                         <ToggleSwitch x:Name="ScheduleRunBgiToggle" Header="含 BetterGI 日常"
                                       OnContent="开" OffContent="关" />
 
-                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-
-                        <Grid ColumnSpacing="12">
-                            <TextBlock Text="原神账号" Style="{StaticResource SettingRowTitleStyle}" VerticalAlignment="Center" />
-                            <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="SelectAllButton" Content="全选" Click="SelectAll_Click"
-                                        Style="{StaticResource AppCompactButtonStyle}" />
-                                <Button x:Name="SelectNoneButton" Content="清空" Click="SelectNone_Click"
-                                        Style="{StaticResource AppCompactButtonStyle}" />
+                        <Border Style="{StaticResource SubCardStyle}" Padding="14,12">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnSpacing="12">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="原神账号" Style="{StaticResource SettingRowTitleStyle}" VerticalAlignment="Center" />
+                                        <Border Style="{StaticResource PillStyle}" Padding="8,2">
+                                            <TextBlock x:Name="GenshinCountPill" Text="读取中…" Style="{StaticResource PillTextStyle}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="SelectAllButton" Content="全选" Click="SelectAll_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button x:Name="SelectNoneButton" Content="清空" Click="SelectNone_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="仅影响定时任务。保存后，新增账号需要手动勾选。禁用账号不会执行。"
+                                           Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                                <ContentControl x:Name="ChoiceContainer" HorizontalContentAlignment="Stretch">
+                                    <Grid x:Name="AccountChoices" ColumnSpacing="16" RowSpacing="4" />
+                                </ContentControl>
+                                <TextBlock x:Name="SelectionCount" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
                             </StackPanel>
-                        </Grid>
-                        <TextBlock Text="仅影响定时任务。保存后，新增账号需要手动勾选。禁用账号不会执行。"
-                                   Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
-                        <ContentControl x:Name="ChoiceContainer" HorizontalContentAlignment="Stretch">
-                            <StackPanel x:Name="AccountChoices" Spacing="4" />
-                        </ContentControl>
-                        <TextBlock x:Name="SelectionCount" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                        </Border>
                     </StackPanel>
 
-                    <StackPanel x:Name="RailPlan" Spacing="8" Visibility="Collapsed">
-                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                        <Grid ColumnSpacing="12">
-                            <TextBlock Text="星穹铁道账号 · 完整运行" Style="{StaticResource SettingRowTitleStyle}" VerticalAlignment="Center" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button Content="全选" Click="RailAll" Style="{StaticResource AppCompactButtonStyle}" />
-                                <Button Content="清空" Click="RailNone" Style="{StaticResource AppCompactButtonStyle}" />
+                    <StackPanel x:Name="RailPlan" Spacing="12" Visibility="Collapsed">
+                        <Border Style="{StaticResource SubCardStyle}" Padding="14,12">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnSpacing="12">
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <TextBlock Text="星穹铁道账号 · 完整运行" Style="{StaticResource SettingRowTitleStyle}" VerticalAlignment="Center" />
+                                        <Border Style="{StaticResource PillStyle}" Padding="8,2">
+                                            <TextBlock x:Name="RailCountPill" Text="读取中…" Style="{StaticResource PillTextStyle}" />
+                                        </Border>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                        <Button Content="全选" Click="RailAll" Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button Content="清空" Click="RailNone" Style="{StaticResource AppCompactButtonStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Text="按清单顺序运行，结束后退出游戏。此处的名单独立于手动批跑。"
+                                           Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                                <Grid x:Name="RailChoices" ColumnSpacing="16" RowSpacing="4" />
+                                <TextBlock x:Name="RailCount" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
                             </StackPanel>
-                        </Grid>
-                        <TextBlock Text="按清单顺序运行，结束后退出游戏。此处的名单独立于手动批跑。"
-                                   Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
-                        <StackPanel x:Name="RailChoices" Spacing="4" />
-                        <TextBlock x:Name="RailCount" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                        </Border>
                     </StackPanel>
 
                     <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
@@ -162,6 +182,7 @@
                     <TextBlock x:Name="ScheduleDetail" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

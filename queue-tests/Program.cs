@@ -331,6 +331,22 @@ try
              fSkipGap.GapMinutesMin == 0 && fSkipGap.GapMinutesMax == 0,
              "sr filter skipGap bypasses all 3 limits");
 
+        // 3b) V3.3.9: enabled:false 在三种过滤模式下均被剔除并记入 SkippedDisabled
+        var srSub = Directory.CreateDirectory(Path.Combine(srDir.FullName, "StarRail"));
+        Test(StarRailState.ReadDisabledUids(srDir.FullName).Count == 0, "sr disabled empty when missing");
+        File.WriteAllText(Path.Combine(srSub.FullName, "accounts.json"), "{broken json");
+        Test(StarRailState.ReadDisabledUids(srDir.FullName).Count == 0, "sr disabled empty when corrupt");
+        File.WriteAllText(Path.Combine(srSub.FullName, "accounts.json"),
+            """{"schema":2,"accounts":[{"uid":"10001","enabled":true},{"uid":"10004"},{"uid":"10008","enabled":false},{"uid":"10009","enabled":true}]}""");
+        Test(StarRailState.ReadDisabledUids(srDir.FullName).SetEquals(new[] { "10008" }), "sr ReadDisabledUids parses enabled:false");
+        var uidListWithDisabled = new[] { "10001", "10004", "10008", "10009" };
+        var d1 = StarRailState.FilterBatchAccounts(srDir.FullName, uidListWithDisabled, dToday, nowAt, forceToday: false, skipGap: false);
+        var d2 = StarRailState.FilterBatchAccounts(srDir.FullName, uidListWithDisabled, dToday, nowAt, forceToday: true, skipGap: false);
+        var d3 = StarRailState.FilterBatchAccounts(srDir.FullName, uidListWithDisabled, dToday, nowAt, forceToday: true, skipGap: true);
+        Test(d1.SkippedDisabled.SequenceEqual(new[] { "10008" }) && d1.RunnableUids.SequenceEqual(new[] { "10009" }), "sr disabled skipped in default mode");
+        Test(d2.SkippedDisabled.SequenceEqual(new[] { "10008" }) && d2.RunnableUids.SequenceEqual(new[] { "10001", "10009" }), "sr disabled skipped in forceToday mode");
+        Test(d3.SkippedDisabled.SequenceEqual(new[] { "10008" }) && d3.RunnableUids.SequenceEqual(new[] { "10001", "10004", "10009" }), "sr disabled skipped even with forceToday+skipGap");
+
         // 4) Automation.Cleanup 清理过期 StarRail\out\state\yyyyMMdd.json，保留近期与非日期文件
         var oldState = StarRailState.StateFilePath(srDir.FullName, "20200101");
         StarRailState.AddDoneState(srDir.FullName, "20200101", "99999");

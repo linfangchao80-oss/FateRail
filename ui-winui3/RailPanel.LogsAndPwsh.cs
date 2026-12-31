@@ -20,14 +20,26 @@ public sealed partial class RailPanel
     {
         if(_logUid is {} uid && !line.StartsWith("[批跑]"))
             GenshinMulti.App.PanelLogs.SingleRail(GenshinMulti.App.App.ProjectRoot,uid,line);
+        bool dispatchRejected = false;
         lock(_pendingLines){
             _pendingLines.Append($"[{DateTime.Now:HH:mm:ss}] ").AppendLine(line);
             if(_logScheduled)return;
-            _logScheduled=DispatcherQueue.TryEnqueue(FlushLines);
+            var queue = DispatcherQueue;
+            _logScheduled = queue is not null && queue.TryEnqueue(FlushLines);
+            if(!_logScheduled){
+                _pendingLines.Clear();
+                if(!_logDispatchClosedLogged){
+                    _logDispatchClosedLogged = true;
+                    dispatchRejected = true;
+                }
+            }
         }
+        if(dispatchRejected)
+            GenshinMulti.App.App.ReportEvent(new GenshinMulti.LogEvent("WARN", "[UI 调度跳过] 星铁日志面板：DispatcherQueue 拒绝调度，已丢弃后续界面日志追加"));
     }
     private readonly System.Text.StringBuilder _pendingLines=new();
     private bool _logScheduled;
+    private bool _logDispatchClosedLogged;
     private void FlushLines()
     {
         string chunk;

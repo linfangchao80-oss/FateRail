@@ -7,8 +7,8 @@
     <RootNamespace>GenshinMulti.App</RootNamespace>
     <AssemblyName>GenshinMulti.App</AssemblyName>
     <!-- 设置页「关于」显示的真实版本号 -->
-    <Version>3.3.6</Version>
-    <InformationalVersion>V3.3.6</InformationalVersion>
+    <Version>3.4.0</Version>
+    <InformationalVersion>V3.4.0</InformationalVersion>
     <UseWinUI>true</UseWinUI>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 2026-12-10 图标更换：exe 嵌入图标（桌面快捷方式/任务栏显示派蒙图标，而非默认白图标） -->

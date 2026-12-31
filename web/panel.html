@@ -1010,7 +1010,7 @@ function queueName(r){return r.label+(r.note?' · '+r.note:'')}
 function selection(){
  const games=[];
  for(const rail of [false,true]){
-  const rows=state.rows.filter(r=>r.enabled&&r.rail===rail),n=rows.filter(r=>picks.has(r.id)).length;
+  const rows=state.rows.filter(r=>r.enabled&&!r.loginExpired&&r.rail===rail),n=rows.filter(r=>picks.has(r.id)).length;
   const count=$(rail?'srCount':'gsCount');
   if(count)count.textContent='已选 '+n+' / '+rows.length;
   if(n)games.push(rail?'星铁':'原神')
@@ -1040,10 +1040,10 @@ function show(x){
  }
  if(statePlan!==x.planInfo){if(pickReady){picks.clear();lastRows=''}statePlan=x.planInfo}
  if(!pickReady){
-  picks.clear();for(const r of x.rows)if(r.enabled&&r.preselect&&r.state!=='成功')picks.add(r.id);
+  picks.clear();for(const r of x.rows)if(r.enabled&&!r.loginExpired&&r.preselect&&r.state!=='成功')picks.add(r.id);
   $('first').selectedIndex=x.plan.startsWith('星铁')?1:0;pickReady=true;lastRows=''
  }
- for(const id of picks)if(!x.rows.some(r=>r.id===id&&r.enabled))picks.delete(id);
+ for(const id of picks)if(!x.rows.some(r=>r.id===id&&r.enabled&&!r.loginExpired))picks.delete(id);
  selection();const snap=JSON.stringify([x.rows,x.busy,x.version]);if(lastRows===snap)return;lastRows=snap;
  const list=$('rows');list.replaceChildren();
  for(const rail of [false,true]){
@@ -1052,15 +1052,15 @@ function show(x){
   count.id=rail?'srCount':'gsCount';
   head.append(node('h3',rail?'星穹铁道':'原神'),count,tools);group.append(head);list.append(group);
   for(const value of [true,false]){
-   const b=node('button',value?'全选':'清空');b.disabled=!rows.some(r=>r.enabled);
-   b.onclick=()=>{for(const r of rows)if(r.enabled){if(value)picks.add(r.id);else picks.delete(r.id)}lastRows='';show(state)};tools.append(b)
+   const b=node('button',value?'全选':'清空');b.disabled=!rows.some(r=>r.enabled&&!r.loginExpired);
+   b.onclick=()=>{for(const r of rows)if(r.enabled&&!r.loginExpired){if(value)picks.add(r.id);else picks.delete(r.id)}lastRows='';show(state)};tools.append(b)
   }
   for(const r of rows){
    const i=x.rows.indexOf(r),line=node('div',null,'queueLine'),box=check(line,'',r.id,picks.has(r.id));
    const title=node('span');title.append(node('b',r.label));
    if(r.note)title.append(node('span',' · '+r.note,'queueNote'));
    title.append(node('small',[r.tail,!r.enabled?'已禁用':r.renewOnly?'仅续期':'',r.state].filter(Boolean).join(' · ')));
-   box.parentElement.append(title);box.disabled=!r.enabled;
+   box.parentElement.append(title);box.disabled=!r.enabled||r.loginExpired;
    box.onchange=()=>{if(box.checked)picks.add(r.id);else picks.delete(r.id);selection()};
    const actions=node('div',null,'queueTools'),t=node('button',(r.custom?'':'默认 ')+r.minutes+' 分钟');
    t.disabled=x.busy;t.onclick=()=>adjust(r);actions.append(t);
@@ -1144,7 +1144,7 @@ $('logGame').onchange=()=>{logUsers();drawLogs()};
 $('logUser').onchange=$('logLevel').onchange=$('logSearch').oninput=drawLogs;
 $('logSave').onclick=()=>{
  if(!logView.length)return;
- const text='\ufeff双游账号助手 · '+logDay+' · 脱敏运行日志\r\n'+logView.map(formatLog).join('\r\n');
+ const text='\ufeff星缘巡航 · '+logDay+' · 脱敏运行日志\r\n'+logView.map(formatLog).join('\r\n');
  const a=node('a');a.download='双游运行日志-'+logDay+'.txt';a.href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));
  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 };
@@ -1194,11 +1194,11 @@ for(const b of tabs)b.onclick=()=>{
 $('inspect').onclick=()=>update({action:'health'});
 $('query').onclick=()=>update({action:'history',day:$('day').value});
 for(const which of ['all','gs','sr','none'])$(which).onclick=()=>{
- picks.clear();for(const r of state.rows)if(r.enabled&&(which==='all'||which===(r.rail?'sr':'gs')))picks.add(r.id);
+ picks.clear();for(const r of state.rows)if(r.enabled&&!r.loginExpired&&(which==='all'||which===(r.rail?'sr':'gs')))picks.add(r.id);
  lastRows='';show(state)
 };
 $('selected').onclick=()=>{
- const rows=state.rows.filter(r=>r.enabled&&picks.has(r.id)).sort((a,b)=>(a.rail-b.rail)*($('first').selectedIndex?-1:1));
+ const rows=state.rows.filter(r=>r.enabled&&!r.loginExpired&&picks.has(r.id)).sort((a,b)=>(a.rail-b.rail)*($('first').selectedIndex?-1:1));
  if(rows.length&&confirm('按以下顺序联跑？今日已成功的账号会跳过。\n'+rows.map(r=>(r.rail?'星铁':'原神')+' · '+queueName(r)+' '+r.tail).join('\n')))update({action:'selected',version:state.version,ids:rows.map(r=>r.id),run:state.run})
 };
 const modes=['仅原神','原神 → 星穹铁道','星穹铁道 → 原神','仅崩坏：星穹铁道'];
@@ -1285,7 +1285,7 @@ $('exit').onclick=logout;
 for(const b of buttons)b.onclick=()=>{if(!state||busy)return;const action=b.dataset.c;
  if(action==='start'){tabs.find(t=>t.dataset.page==='accounts').click();$('accounts').scrollIntoView();return}
  if(action==='retry'){
-  const rows=state.rows.filter(r=>r.enabled&&r.failed&&picks.has(r.id)).sort((a,b)=>(a.rail-b.rail)*($('first').selectedIndex?-1:1));
+  const rows=state.rows.filter(r=>r.enabled&&!r.loginExpired&&r.failed&&picks.has(r.id)).sort((a,b)=>(a.rail-b.rail)*($('first').selectedIndex?-1:1));
   if(!rows.length){tabs.find(t=>t.dataset.page==='accounts').click();message('请先勾选要补跑的失败账号，再回到实时监控点「补跑失败」。');return}
   if(confirm('仅补跑以下已勾选的失败账号？\n'+rows.map(r=>(r.rail?'星铁':'原神')+' · '+queueName(r)+' '+r.tail).join('\n')))update({action,run:state.run,version:state.version,ids:rows.map(r=>r.id)});
   return

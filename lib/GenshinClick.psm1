@@ -97,12 +97,15 @@ namespace GenshinClick {
         public struct RECT  { public int Left, Top, Right, Bottom; }
 
         /// <summary>单击：移动光标 → 按下 → 抬起</summary>
-        public static void Click(int x, int y) {
-            SetCursorPos(x, y);
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+        public static bool Click(int x, int y, IntPtr expected) {
+            if (expected==IntPtr.Zero || GetForegroundWindow()!=expected || !SetCursorPos(x,y)) return false;
             System.Threading.Thread.Sleep(250);
+            if (!GetCursorPos(out var point) || point.X!=x || point.Y!=y || WindowFromPoint(point)!=expected || GetForegroundWindow()!=expected) return false;
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
             System.Threading.Thread.Sleep(150);
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            return true;
         }
 
         /// <summary>只移动不改键，用于验证权限是否足够</summary>
@@ -304,14 +307,12 @@ function Invoke-GenshinClick {
     if (-not $w) { throw '原神未运行。' }
 
     if ($EnsureForeground -or -not $w.IsForeground) {
-        # rumi 2026-11-29：切前台失败不抛错，只是警告后继续点击。
-        # 理由：某些阶段（游戏刚起、窗口未初始化）切不过去是暂时的，
-        # 而点击本身若无害（点空处），多试几轮往往就能成。
+        # 切前台失败则跳过点击。
         $ok = $false
         try { $ok = Set-GenshinForeground -MaxAttempts 6 -DelayMs 400 }
         catch { Write-Verbose "切前台异常：$($_.Exception.Message)" }
         if (-not $ok) {
-            Write-Warning '未能把原神切到前台，仍尝试点击（可能被忽略）'
+            Write-Warning '未能切到游戏前台，跳过点击'; return
         }
         $w = Get-GenshinWindow
         if (-not $w) { throw '原神窗口在切换过程中消失。' }
@@ -329,7 +330,20 @@ function Invoke-GenshinClick {
     $screenY = $w.OriginY + $sy
     Write-Verbose "点击：客户区($sx,$sy) -> 屏幕($screenX,$screenY)"
 
-    [GenshinClick.Native]::Click($screenX, $screenY)
+    $live = Get-GenshinWindow
+    # In an automatic run these two parameters are inherited from Start-GenshinAutoEnter.
+    $expected=Get-Variable -Name OwnerId -ValueOnly -ErrorAction SilentlyContinue
+    if ($expected) {
+        if (!$live -or $live.ProcessId -ne $expected) { throw "游戏窗口归属已变化" }
+        $launch=[Diagnostics.Process]::GetProcessById($expected)
+        try {
+            if($launch.StartTime.ToUniversalTime().Ticks -ne $OwnerTicks){throw "游戏启动时间不匹配"}
+        } finally {$launch.Dispose()}
+    }
+    if (!$live -or !$live.IsForeground -or $live.Handle -ne $w.Handle -or $live.ProcessId -ne $w.ProcessId -or
+        [GenshinClick.Native]::GetForegroundWindow() -ne $w.Handle) { return }
+    if (![GenshinClick.Native]::Click($screenX, $screenY, $w.Handle)) { return }
+    $script:SentInput=$true
     return [pscustomobject]@{
         ClientX = $sx; ClientY = $sy
         ScreenX = $screenX; ScreenY = $screenY
@@ -506,7 +520,8 @@ function Start-GenshinAutoEnter {
         [int] $TimeoutSeconds = 300,
         [int] $IntervalSeconds = 6,
         [int] $MaxClicks = 20,
-        [int] $LoadingHandoffSeconds = 0
+        [int] $LoadingHandoffSeconds = 0,
+        [int] $OwnerId=0, [long] $OwnerTicks=0
     )
 
     Assert-Elevated
@@ -532,6 +547,7 @@ function Start-GenshinAutoEnter {
     $loadingSince = $null
 
     while ((Get-Date) -lt $deadline) {
+        $script:SentInput=$false
         # 判据必须用「画面是否已进入世界」，不能用注册表 UID：
         # 实测发现恢复凭据时注册表 __LastUid__ 就已经是目标 UID 了，
         # 但游戏界面还停在登录页。所以 UID 只能当辅助信息。
@@ -591,7 +607,7 @@ function Start-GenshinAutoEnter {
             if ($loadingRounds -ge 4 -and $clicks -eq 0) {
                 Write-Verbose "连续 $loadingRounds 轮 Loading 且从未点击 → 兜底点击底部「点击进入」"
                 [void](Invoke-GatePageBottom)   # 点底部 (960,1010)，点空白无害
-                $clicks++
+                if($script:SentInput){$clicks++}
                 $loadingRounds = 0   # 重置，避免反复点
                 Start-Sleep -Seconds 3
                 continue
@@ -643,13 +659,14 @@ function Start-GenshinAutoEnter {
         }
 
         # rumi 2026-11-29 修复：切前台失败不再「跳过本轮」。
-        # 原先一旦切不过去就 continue，导致空转数分钟（实测 A 账号白等 221 秒）。
-        # 现在：切前台失败也照样尝试点击（点空无害），只是记一条警告。
+        # 失焦时跳过本轮，避免点击其他窗口。
         $fgOk = $false
         try { $fgOk = Set-GenshinForeground -MaxAttempts 4 -DelayMs 350 }
         catch { Write-Verbose "切前台异常：$($_.Exception.Message)" }
         if (-not $fgOk) {
-            Write-Verbose '未能在本轮切到前台，仍尝试点击（点击失败无害）'
+            Write-Verbose '未能切到前台，跳过本轮点击'
+            Start-Sleep -Seconds $IntervalSeconds
+            continue
         }
 
         # 按识别到的页面精确点击；Unrecognized 时两个位置都试（点空白无害）
@@ -660,7 +677,10 @@ function Start-GenshinAutoEnter {
             }
             'GatePage' {
                 Write-Verbose '识别为大门页 → 点中央大门'
-                [void](Invoke-GatePageDoor)
+                if ($fgOk -and $sameStageCount -ge 2 -and ($sameStageCount % 2) -eq 0) {
+                    # Only the native gate is eligible for this alternate click.
+                    [void](Invoke-GatePageBottom)
+                } else { [void](Invoke-GatePageDoor) }
             }
             default {
                 Write-Verbose "未识别页面（$stage）→ 两个位置都试"
@@ -669,7 +689,7 @@ function Start-GenshinAutoEnter {
                 [void](Invoke-GatePageDoor)
             }
         }
-        $clicks++
+        if($script:SentInput){$clicks++}
 
         Start-Sleep -Seconds $IntervalSeconds
     }

@@ -17,15 +17,13 @@
     <Grid x:Name="PageRoot" Padding="24,16,24,24" RowSpacing="14" SizeChanged="PageRoot_SizeChanged">
         <VisualStateManager.VisualStateGroups>
             <VisualStateGroup>
-                <!-- 宽窗口（默认值即宽态：左列表 + 右「当前运行」并排）。
-                     阈值 1200→1240：并排时列表列要装下 7 列表格，低于它就堆叠（表格拿全宽），
-                     避免「宽态但表格出横滚、操作按钮被挤出可视区」 -->
+                <!-- 宽窗口（默认值即宽态：左列表 + 右「当前运行」并排，与星铁账号页双栏比例严格对齐）。 -->
                 <VisualState x:Name="WideState">
                     <VisualState.StateTriggers>
-                        <AdaptiveTrigger MinWindowWidth="1240" />
+                        <AdaptiveTrigger MinWindowWidth="1180" />
                     </VisualState.StateTriggers>
                 </VisualState>
-                <!-- 窄窗口（<1240）：两卡上下堆叠，列表拿到全宽，表格 7 列不再被裁 -->
+                <!-- 窄窗口（<1180）：两卡上下堆叠，列表拿到全宽，表格 7 列不再被裁 -->
                 <VisualState x:Name="NarrowState">
                     <VisualState.StateTriggers>
                         <AdaptiveTrigger MinWindowWidth="0" />
@@ -162,9 +160,8 @@
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
-                <!-- 右卡：宽窗口略宽、窄窗口不压扁（MinWidth 300→240：小窗口不再挤爆左列表）；
-                     窄窗口由 NarrowState 堆到下面 -->
-                <ColumnDefinition Width="*" MinWidth="240" MaxWidth="380" />
+                <!-- 右卡固定 320px，与星铁账号页右侧控制栏严格镜像对齐；窄窗口由 NarrowState 堆到下方 -->
+                <ColumnDefinition Width="320" />
             </Grid.ColumnDefinitions>
 
             <!-- 账号列表（真数据：行 VM 预计算 Brush，core 的 AccountStatus 驱动变更）。
@@ -184,9 +181,17 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <TextBlock Text="账号" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
                             <TextBlock x:Name="TxtAccountCount" Text="加载中…"
+                                       Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                            <Button x:Name="BtnPickAll" Content="全选" Click="PickAll_Click"
+                                    Style="{StaticResource AppCompactButtonStyle}" MinWidth="46"
+                                    ToolTipService.ToolTip="勾选全部已启用账号参与本页批量执行" />
+                            <Button x:Name="BtnPickNone" Content="清空" Click="PickNone_Click"
+                                    Style="{StaticResource AppCompactButtonStyle}" MinWidth="46"
+                                    ToolTipService.ToolTip="清空当前批量执行勾选" />
+                            <TextBlock x:Name="TxtPickCount" Text="已选 0 个"
                                        Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
                         </StackPanel>
                         <ScrollViewer Grid.Column="1" HorizontalAlignment="Right"
@@ -210,34 +215,38 @@
                     </Grid>
 
                     <!-- 选中提示行：未选中任何账号时显示（选中后收起，把高度还给列表） -->
-                    <TextBlock Grid.Row="1" x:Name="TxtSelectionHint" Text="请先在列表中选中一个账号"
+                    <TextBlock Grid.Row="1" x:Name="TxtSelectionHint"
+                               Text="点击列表行选中账号进行管理；勾选最左列加入批量执行（不影响定时任务与双游联跑）"
                                Style="{StaticResource CaptionStyle}" Margin="8,0,8,0" />
 
-                    <!-- 列头（列宽与行模板 RowGrid 逐列对应，两处 7 个定义必须同步改） -->
+                    <!-- 列头（列宽与行模板 RowGrid 逐列对应，两处 8 个定义必须同步改） -->
                     <Border Grid.Row="2" Style="{StaticResource TableHeaderStyle}" Padding="8,7">
-                        <Grid x:Name="HdrGrid">
+                        <Grid x:Name="HdrGrid" ColumnSpacing="4">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="32" />
                                 <ColumnDefinition Width="1.62*" MinWidth="88" MaxWidth="150" />
                                 <ColumnDefinition Width="1.38*" MinWidth="78" MaxWidth="130" />
                                 <ColumnDefinition Width="1.0*" MinWidth="52" MaxWidth="80" />
                                 <ColumnDefinition Width="1.72*" MinWidth="78" MaxWidth="150" />
                                 <ColumnDefinition Width="1.0*" MinWidth="72" MaxWidth="100" />
                                 <ColumnDefinition Width="1.0*" MinWidth="60" MaxWidth="90" />
-                                <ColumnDefinition Width="1.8*" MinWidth="200" />
+                                <ColumnDefinition Width="1.8*" MinWidth="176" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="代号 / 备注" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="0" Text="批" Style="{StaticResource SRTableHeaderTextStyle}"
+                                       HorizontalAlignment="Center" ToolTipService.ToolTip="勾选参与本页批量执行的启用账号" />
+                            <TextBlock Grid.Column="1" Text="代号 / 备注" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="1" Text="UID" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="2" Text="UID" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="2" x:Name="HdrAge" Text="凭证" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="3" x:Name="HdrAge" Text="凭证" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="凭证年龄（快照保存至今）" />
-                            <TextBlock Grid.Column="3" Text="上次登录" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="4" Text="上次登录" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="上次登录时刻（间隔可在设置页调整）" />
-                            <TextBlock Grid.Column="4" Text="状态" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="5" Text="状态" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="状态（正常 / 偏旧 / 已过期 / 缺快照）" />
-                            <TextBlock Grid.Column="5" Text="结果" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="6" Text="结果" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="上次执行结果" />
-                            <TextBlock Grid.Column="6" Text="操作" Style="{StaticResource SRTableHeaderTextStyle}"
+                            <TextBlock Grid.Column="7" Text="操作" Style="{StaticResource SRTableHeaderTextStyle}"
                                        TextTrimming="CharacterEllipsis" />
                         </Grid>
                     </Border>
@@ -262,19 +271,27 @@
                         </ListView.ItemContainerStyle>
                         <ListView.ItemTemplate>
                             <DataTemplate>
-                                <Grid x:Name="RowGrid" RightTapped="RowGrid_RightTapped">
+                                <Grid x:Name="RowGrid" ColumnSpacing="4" RightTapped="RowGrid_RightTapped">
                                     <!-- 列宽与列头 HdrGrid 逐列对应（同一组星宽 + Min/Max 封顶），改动必须同步；
-                                         矮/窄窗口由代码把「凭证」列（第 2 列）压成 0 宽并 Collapsed -->
+                                         矮/窄窗口由代码把「凭证」列（第 3 列）压成 0 宽并 Collapsed -->
                                     <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="32" />
                                         <ColumnDefinition Width="1.62*" MinWidth="88" MaxWidth="150" />
                                         <ColumnDefinition Width="1.38*" MinWidth="78" MaxWidth="130" />
                                         <ColumnDefinition Width="1.0*" MinWidth="52" MaxWidth="80" />
                                         <ColumnDefinition Width="1.72*" MinWidth="78" MaxWidth="150" />
                                         <ColumnDefinition Width="1.0*" MinWidth="72" MaxWidth="100" />
                                         <ColumnDefinition Width="1.0*" MinWidth="60" MaxWidth="90" />
-                                        <ColumnDefinition Width="1.8*" MinWidth="200" />
+                                        <ColumnDefinition Width="1.8*" MinWidth="176" />
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,4,0">
+                                    <!-- 列 0：批跑勾选（独立于行单选；OneWay 绑定 + Click 更新避免 WinUI3 bool? 双向转换问题） -->
+                                    <CheckBox Grid.Column="0"
+                                              IsChecked="{Binding IsPicked, Mode=OneWay}"
+                                              IsEnabled="{Binding CanPick}"
+                                              MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Click="RowPickCheck_Click"
+                                              ToolTipService.ToolTip="{Binding PickTooltip}" />
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,4,0">
                                         <TextBlock Text="{Binding Id}" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                                    TextTrimming="CharacterEllipsis" />
@@ -286,16 +303,16 @@
                                                        TextTrimming="CharacterEllipsis" />
                                         </Button>
                                     </StackPanel>
-                                    <TextBlock Grid.Column="1" Text="{Binding Uid}" FontFamily="{StaticResource AppMonoFontFamily}"
+                                    <TextBlock Grid.Column="2" Text="{Binding Uid}" FontFamily="{StaticResource AppMonoFontFamily}"
                                                FontSize="12" TextTrimming="CharacterEllipsis"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="2" Text="{Binding AgeHoursText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                    <TextBlock Grid.Column="3" Text="{Binding AgeHoursText}" FontSize="12" TextTrimming="CharacterEllipsis"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="3" Text="{Binding LastLoginText}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                    <TextBlock Grid.Column="4" Text="{Binding LastLoginText}" FontSize="12" TextTrimming="CharacterEllipsis"
                                                Foreground="{Binding LastLoginBrush}"
                                                VerticalAlignment="Center" />
                                     <!-- 状态/结果列：Grid（Auto 圆点 + * 文字），不用横向 StackPanel -->
-                                    <Grid Grid.Column="4" ColumnSpacing="5" VerticalAlignment="Center">
+                                    <Grid Grid.Column="5" ColumnSpacing="5" VerticalAlignment="Center">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
@@ -305,7 +322,7 @@
                                                    TextTrimming="CharacterEllipsis"
                                                    Foreground="{Binding StatusBrush}" VerticalAlignment="Center" />
                                     </Grid>
-                                    <Grid Grid.Column="5" ColumnSpacing="5" VerticalAlignment="Center">
+                                    <Grid Grid.Column="6" ColumnSpacing="5" VerticalAlignment="Center">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="Auto" />
                                             <ColumnDefinition Width="*" />
@@ -315,7 +332,7 @@
                                                    TextTrimming="CharacterEllipsis"
                                                    Foreground="{Binding ResultBrush}" VerticalAlignment="Center" />
                                     </Grid>
-                                    <StackPanel Grid.Column="6" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <StackPanel Grid.Column="7" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
                                         <!-- 文案绑 StatusDisplay（切换/一条龙/切号/运行中…），可用性绑 CanRun -->
                                         <Button Content="{Binding StatusDisplay}" IsEnabled="{Binding CanRun}"
                                                 CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12" Click="RowRun_Click" />

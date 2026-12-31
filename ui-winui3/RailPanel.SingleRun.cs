@@ -72,6 +72,7 @@ public sealed partial class RailPanel
             }
         }
         if (!Regex.IsMatch(uid, @"^\d+$")) { Reject("目标 UID 必须是纯数字。"); return; }
+        if(!CanRunAccount(uid)) return;
         var skipInterval = TglRailSkipGap.IsChecked == true;
         if (skipInterval)
         {
@@ -152,23 +153,22 @@ public sealed partial class RailPanel
         catch (Exception ex)
         {
             AppendLog("[异常] " + ex.Message);
-            SetResult("—", "—", ex.Message);
+            UiDispatch.TryPost(DispatcherQueue, "星铁进游戏异常提示", () => SetResult("—", "—", ex.Message));
         }
         finally
         {
             _logUid=null;
             _running = false;
-            BusyRing.IsActive = false;
-            SetButtonsBusy(runningHandoff: false);
-        }
-        if (notifyStep == "进游戏" && notifyCode == 0)
-        {
-            try
+            UiDispatch.TryPost(DispatcherQueue, "星铁进游戏收尾", () =>
             {
-                GenshinMulti.StarRailState.RecordLogin(GenshinMulti.App.App.ProjectRoot, uid, DateTimeOffset.Now, "gui");
-                AppendLog($"[登录历史] 已记录星铁账号 UID={uid} 登录时间");
-            }
-            catch (Exception ex) { AppendLog("[登录历史][WARN] 记录失败：" + ex.Message); }
+                BusyRing.IsActive = false;
+                SetButtonsBusy(runningHandoff: false);
+            });
+        }
+        if(notifyStep=="进游戏")
+        {
+            _pendingEntry=notifyCode==0 ? (uid,DateTimeOffset.Now) : null;
+            if(notifyCode==7) FlushExpiryAlerts();
         }
         if(notifyStep=="进游戏" && (notifyCode==0 || notifyCode==7 || GameGate.RailOpen))
             GenshinMulti.App.App.ActiveWindow?.RailReminder.Arm(uid);
@@ -181,6 +181,18 @@ public sealed partial class RailPanel
     /// 交棒（⑦⑧⑨）：core\Handoff.ps1 -TaskId <所选> -TargetUid <UID> -TimeoutMinutes <N>。
     /// InWorld 未达成时走降级路径 b（-DegradeFromInWorld：仍交棒让小助手自己进去，UID 校验照常）。
     /// </summary>
+    private (string Uid,DateTimeOffset At)? _pendingEntry;
+    private bool CanRunAccount(string uid)
+    {
+        if(!GenshinMulti.LoginHolds.TryLoad(GenshinMulti.App.App.ProjectRoot,out var rows))
+            FailText.Text=GenshinMulti.LoginHolds.Warning;
+        else if(rows.GetValueOrDefault("R:"+uid) is {RestoredAt:null})
+            FailText.Text=GenshinMulti.LoginHolds.Guidance;
+        else return true;
+        AppendLog(FailText.Text);
+        return false;
+    }
+
     private async void HandoffButton_Click(object sender, RoutedEventArgs e)
     {
         if (_running || _runAllActive) return;
@@ -190,6 +202,7 @@ public sealed partial class RailPanel
             FailText.Text = "交棒前必须填写纯数字目标 UID（交棒会做 UID 强制校验）";
             return;
         }
+        if(!CanRunAccount(uid)) return;
         if (!double.TryParse(TimeoutBox.Text?.Trim(), out var timeoutMinutes) || timeoutMinutes <= 0)
         {
             FailText.Text = "超时（分钟）必须是正数（默认 60；到点只提示、绝不 kill）";
@@ -249,25 +262,51 @@ public sealed partial class RailPanel
                 AppendLog($"[Handoff] 结束 exit={code}");
                 notifyCode = code;
                 ShowHandoffResult();
-                if (!degrade) await LoadAccountsCoreAsync();
             });
+            if (!degrade) await RefreshAfterHandoffAsync();
         }
         catch (Exception ex)
         {
             AppendLog("[异常] " + ex.Message);
-            HandoffReasonText.Text = ex.Message;
-            // 异常路径上把「运行中…」残留清掉（纯显示修复，不改变任何业务判断）
-            HandoffExitText.Text = "—";
+            UiDispatch.TryPost(DispatcherQueue, "星铁交棒异常提示", () =>
+            {
+                HandoffReasonText.Text = ex.Message;
+                // 异常路径上把「运行中…」残留清掉（纯显示修复，不改变任何业务判断）
+                HandoffExitText.Text = "—";
+            });
         }
         finally
         {
             _logUid=null;
             _running = false;
-            BusyRing.IsActive = false;
-            SetButtonsBusy(runningHandoff: false);
+            UiDispatch.TryPost(DispatcherQueue, "星铁交棒收尾", () =>
+            {
+                BusyRing.IsActive = false;
+                SetButtonsBusy(runningHandoff: false);
+            });
             if(!scheduleOnly)_ = RefreshAssistantIdleAsync();
         }
+        try {
+            FlushExpiryAlerts();
+            if(!degrade && notifyCode is 0 or 1 && _pendingEntry is {} entered && entered.Uid==uid &&
+               !GenshinMulti.LoginHolds.Held(GenshinMulti.App.App.ProjectRoot,"R:"+uid))
+            {
+                GenshinMulti.StarRailState.RecordLogin(GenshinMulti.App.App.ProjectRoot,uid,entered.At,"gui");
+                _pendingEntry=null;
+            }
+        } catch(Exception ex){AppendLog("[登录历史] "+ex.Message);}
         await NotifySingle(uid,notifyStep,notifyCode,notifyStarted);
+    }
+
+    private async Task RefreshAfterHandoffAsync()
+    {
+        var snapshotsOk = await UiDispatch.TryRunAsync(DispatcherQueue, "交棒后刷新星铁快照清单", LoadSnapshots);
+        if (!snapshotsOk)
+        {
+            AppendLog("[UI 调度跳过] 交棒后刷新星铁快照清单：调度队列已关闭或不可用，已跳过账号清单刷新");
+            return;
+        }
+        await LoadAccountsCoreAsync();
     }
 
     /// <summary>停止：m7a.exe --control current stop（绝不 kill 进程）。
@@ -326,13 +365,17 @@ public sealed partial class RailPanel
         EnterOnlyButton.IsEnabled = !batchLocked && !_running;
         HandoffButton.IsEnabled = !batchLocked && !runningHandoff && GetSelectedTaskId() != null;
         StopButton.IsEnabled = batchLocked || runningHandoff;
-        AddRailAccount.IsEnabled=EditRailAccount.IsEnabled=CaptureRail.IsEnabled=UpdateCredButton.IsEnabled=!batchLocked && !_running && !scheduleOnly;
+        var canManage = !batchLocked && !_running && !scheduleOnly && !_managing;
+        AddRailAccount.IsEnabled=EditRailAccount.IsEnabled=CaptureRail.IsEnabled=UpdateCredButton.IsEnabled=canManage;
+        UpdateSelectedAccountSummary();
+        SetStarRailSettingsBusy(batchLocked || _running || _managing || scheduleOnly);
         UpdateBatchControls();
         if (runningHandoff) RunAllButton.IsEnabled = false;
         BindInstanceButton.IsEnabled = !batchLocked;
         UnbindInstanceButton.IsEnabled = !batchLocked;
         RunAllKeepGameBox.IsEnabled = !batchLocked && !_running && !scheduleOnly;
         RunAllNoFinalRenewalBox.IsEnabled = !batchLocked && !_running && !scheduleOnly;
+        if (BtnRailBatchOpts != null) BtnRailBatchOpts.IsEnabled = !batchLocked && !_running && !scheduleOnly;
         TglRailSkipGap.IsEnabled = !batchLocked && !_running && !scheduleOnly;
         TglRailForceToday.IsEnabled = !batchLocked && !_running && !scheduleOnly;
         if (batchLocked) BusyRing.IsActive = true;
@@ -447,7 +490,7 @@ public sealed partial class RailPanel
             : inWorld == "—" ? StatusKind.Neutral : StatusKind.Error;
         var uidKind = uidText.Contains("一致") && !uidText.Contains("不一致") ? StatusKind.Success
             : uidText == "—" ? StatusKind.Neutral : StatusKind.Error;
-        DispatcherQueue.TryEnqueue(() =>
+        UiDispatch.TryPost(DispatcherQueue, "更新星铁进游戏结果", () =>
         {
             InWorldText.Text = inWorld;
             UidText.Text = uidText;
@@ -465,7 +508,7 @@ public sealed partial class RailPanel
         var exitKind = exit == "0" ? StatusKind.Success
             : exit == "运行中…" ? StatusKind.Running
             : exit == "—" ? StatusKind.Neutral : StatusKind.Error;
-        DispatcherQueue.TryEnqueue(() =>
+        UiDispatch.TryPost(DispatcherQueue, "更新星铁交棒结果", () =>
         {
             HandoffTaskText.Text = task;
             HandoffExitText.Text = exit;

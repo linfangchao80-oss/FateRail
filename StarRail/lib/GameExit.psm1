@@ -178,6 +178,12 @@ function Close-StarRailGame {
 
     # ── 1) 精确枚举目标进程（绝不通配、绝不碰其它任何进程名）──────────────
     $targets = @(Get-StarRailProcessByNameExact -Name $ProcessName)
+    if($targets.Count -and !$env:CRUISE_OWNER_DIR){throw '无进程归属凭据，禁止自动关闭'}
+    if ($env:CRUISE_OWNER_DIR) {
+        . (Join-Path $PSScriptRoot '../../lib/LoginGuard.ps1')
+        Assert-CruiseAssistantStopped (Join-Path $PSScriptRoot '../out/assistant-watch')
+        foreach($target in $targets){Assert-CruiseProcess $target}
+    }
     if ($targets.Count -eq 0) {
         $clock.Stop()
         return [pscustomobject]@{
@@ -222,7 +228,10 @@ function Close-StarRailGame {
             if (-not (Test-StarRailPidAliveByName -Id $id -Name $ProcessName)) { continue }
             $usedForce = $true
             try {
-                Stop-Process -Id $id -Force -ErrorAction Stop
+                $original=$targets | Where-Object Id -eq $id | Select-Object -First 1
+                if(!$original -or $original.HasExited){continue}
+                if($env:CRUISE_OWNER_DIR){ Assert-CruiseProcess $original }
+                $original.Kill($false)
                 $forcedCount++
             } catch {
                 # kill 失败不吞结果：留到 Remaining / Message 里如实汇报

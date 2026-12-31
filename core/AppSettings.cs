@@ -6,6 +6,9 @@ using System.Text.Json;
 
 namespace GenshinMulti;
 
+public enum ConfigLoadStatus { Ok, Missing, Locked, Corrupted, Error }
+public sealed record ConfigLoadResult<T>(T Value, ConfigLoadStatus Status, string? Error, string FilePath);
+
 /// <summary>
 /// app-settings.json 顶层。文件放在「工程根」（与 accounts.json 同级），
 /// 只存 GUI 自身的偏好（托盘提示是否看过、定时设置），与 accounts.json 完全解耦，
@@ -28,6 +31,15 @@ public sealed class AppSettings
     /// <summary>可选：拉起原神（YuanShen.exe）时附加的全局统一命令行参数，为空按默认方式启动。</summary>
     public string GenshinLaunchArgs { get; set; } = "";
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool LoadedFromFallback { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal ConfigLoadStatus LoadStatus { get; set; } = ConfigLoadStatus.Ok;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal string? LoadError { get; set; }
+
     public AppSettings Clone() => new()
     {
         TrayHintShown = TrayHintShown,
@@ -35,8 +47,17 @@ public sealed class AppSettings
         QqNotify = QqNotify.Clone(),
         StarRailExe = StarRailExe,
         GenshinLaunchArgs = GenshinLaunchArgs,
+        LoadedFromFallback = LoadedFromFallback,
+        LoadStatus = LoadStatus,
+        LoadError = LoadError,
     };
 }
+
+/// <summary>定时星铁账号选择按当前启用状态归类的结果。</summary>
+public sealed record RailChoiceResolution(
+    IReadOnlyList<string> SelectedUids,
+    IReadOnlyList<string> DisabledUids,
+    IReadOnlyList<string> MissingUids);
 
 /// <summary>定时设置：计划任务每天在 WindowStart 拉起程序，程序在 [WindowStart, WindowEnd] 内随机选一时刻跑一次。</summary>
 public sealed class ScheduleSettings
@@ -113,6 +134,35 @@ public sealed class ScheduleSettings
         return new AccountSelection(selected, disabled.ToArray(), missing.ToArray(), hasDuplicates, unlistedEnabled);
     }
 
+    public RailChoiceResolution ResolveRailAccounts(IReadOnlyDictionary<string, bool> railEnabledByUid)
+    {
+        ArgumentNullException.ThrowIfNull(railEnabledByUid);
+        var selected = new List<string>();
+        var disabled = new List<string>();
+        var missing = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (RailUids is null)
+            return new RailChoiceResolution(selected, disabled, missing);
+
+        foreach (var raw in RailUids)
+        {
+            var uid = (raw ?? "").Trim();
+            if (uid.Length == 0 || !seen.Add(uid))
+                continue;
+
+            if (railEnabledByUid.TryGetValue(uid, out var enabled))
+            {
+                if (enabled) selected.Add(uid);
+                else disabled.Add(uid);
+            }
+            else
+            {
+                missing.Add(uid);
+            }
+        }
+        return new RailChoiceResolution(selected, disabled, missing);
+    }
+
     public AccountConfig[] SelectAccounts(AppConfig config)
     {
         var ids = AccountIds?.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -132,8 +182,8 @@ public sealed class ScheduleSettings
 }
 
 /// <summary>
-/// app-settings.json 的读写（唯一入口）。所有异常都在这里吃掉，
-/// 用「默认值 + 错误信息」的方式返回，避免 GUI 因为一个坏文件起不来。
+/// app-settings.json 的读写入口。宽松读取返回「默认值 + 错误信息」，
+/// 避免 GUI 因坏文件无法启动；严格读取和写入防护会抛出异常，保留原文件。
 /// </summary>
 public static class AppSettingsService
 {
@@ -142,7 +192,7 @@ public static class AppSettingsService
     private const string DefaultStart = "11:30";
     private const string DefaultEnd = "12:30";
 
-    private static readonly JsonSerializerOptions WriteOptions = new()
+    internal static readonly JsonSerializerOptions WriteOptions = new()
     {
         WriteIndented = true,
     };
@@ -162,43 +212,39 @@ public static class AppSettingsService
     /// <summary>读设置；文件缺失 / 损坏 / 字段非法都回落到默认值，并在 <paramref name="error"/> 里说明。</summary>
     public static AppSettings Load(string projectRoot, out string? error)
     {
-        error = null;
+        var res = LoadForRead(projectRoot);
+        error = res.Error;
+        return res.Value;
+    }
+
+    public static ConfigLoadResult<AppSettings> LoadForRead(string projectRoot)
+    {
         var settings = new AppSettings();
+        var path = "";
 
         try
         {
-            var path = SettingsPath(projectRoot);
-            if (!File.Exists(path))
-            {
-                Normalize(settings);
-                return settings;
-            }
-
+            path = SettingsPath(projectRoot);
             var json = JsonFile.Read(path);
             if (string.IsNullOrWhiteSpace(json))
             {
                 Normalize(settings);
-                error = $"app-settings.json 为空，已用默认值：{path}";
-                return settings;
+                var msg = $"app-settings.json 为空，已用默认值，原文件已保留：{path}";
+                settings.LoadedFromFallback = true;
+                settings.LoadStatus = ConfigLoadStatus.Corrupted;
+                settings.LoadError = msg;
+                return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Corrupted, msg, path);
             }
 
-            AppSettings? loaded;
-            try
-            {
-                loaded = JsonSerializer.Deserialize<AppSettings>(json, ReadOptions);
-            }
-            catch (JsonException ex)
-            {
-                Normalize(settings);
-                error = $"app-settings.json 解析失败，已用默认值：{ex.Message}";
-                return settings;
-            }
-
+            var loaded = JsonSerializer.Deserialize<AppSettings>(json, ReadOptions);
             if (loaded is null)
             {
                 Normalize(settings);
-                error = "app-settings.json 反序列化为空，已用默认值";
-                return settings;
+                var msg = "app-settings.json 反序列化为空，已用默认值，原文件已保留。";
+                settings.LoadedFromFallback = true;
+                settings.LoadStatus = ConfigLoadStatus.Corrupted;
+                settings.LoadError = msg;
+                return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Corrupted, msg, path);
             }
 
             settings.TrayHintShown = loaded.TrayHintShown;
@@ -207,18 +253,77 @@ public static class AppSettingsService
             settings.StarRailExe = loaded.StarRailExe ?? "";
             settings.GenshinLaunchArgs = loaded.GenshinLaunchArgs ?? "";
             Normalize(settings);
-            return settings;
+            settings.LoadedFromFallback = false;
+            settings.LoadStatus = ConfigLoadStatus.Ok;
+            settings.LoadError = null;
+            return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Ok, null, path);
+        }
+        catch (FileNotFoundException)
+        {
+            Normalize(settings);
+            settings.LoadedFromFallback = false;
+            settings.LoadStatus = ConfigLoadStatus.Missing;
+            settings.LoadError = null;
+            return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Missing, null, path);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            Normalize(settings);
+            settings.LoadedFromFallback = false;
+            settings.LoadStatus = ConfigLoadStatus.Missing;
+            settings.LoadError = null;
+            return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Missing, null, path);
+        }
+        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        {
+            var msg = $"读取 app-settings.json 失败，文件可能已被锁定或无访问权限，已用默认值，原文件已保留：{ex.Message}";
+            Normalize(settings);
+            settings.LoadedFromFallback = true;
+            settings.LoadStatus = ConfigLoadStatus.Locked;
+            settings.LoadError = msg;
+            return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Locked, msg, path);
+        }
+        catch (JsonException ex)
+        {
+            var msg = $"app-settings.json 解析失败，已用默认值，原文件已保留：{ex.Message}";
+            Normalize(settings);
+            settings.LoadedFromFallback = true;
+            settings.LoadStatus = ConfigLoadStatus.Corrupted;
+            settings.LoadError = msg;
+            return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Corrupted, msg, path);
         }
         catch (Exception ex)
         {
+            var msg = $"读取 app-settings.json 时发生错误，已用默认值，原文件已保留：{ex.Message}";
             Normalize(settings);
-            error = $"读 app-settings.json 失败，已用默认值：{ex.Message}";
-            return settings;
+            settings.LoadedFromFallback = true;
+            settings.LoadStatus = ConfigLoadStatus.Error;
+            settings.LoadError = msg;
+            return new ConfigLoadResult<AppSettings>(settings, ConfigLoadStatus.Error, msg, path);
+        }
+    }
+
+    public static AppSettings LoadStrict(string projectRoot)
+    {
+        var res = LoadForRead(projectRoot);
+        switch (res.Status)
+        {
+            case ConfigLoadStatus.Ok:
+            case ConfigLoadStatus.Missing:
+                return res.Value;
+            case ConfigLoadStatus.Locked:
+                throw new IOException(res.Error);
+            case ConfigLoadStatus.Corrupted:
+                throw new InvalidDataException(res.Error);
+            case ConfigLoadStatus.Error:
+                throw new InvalidOperationException(res.Error);
+            default:
+                throw new InvalidOperationException(res.Error);
         }
     }
 
     /// <summary>把非法/缺失的字段补成默认值。</summary>
-    private static void Normalize(AppSettings settings)
+    internal static void Normalize(AppSettings settings)
     {
         settings.StarRailExe = (settings.StarRailExe ?? "").Trim();
         settings.GenshinLaunchArgs = (settings.GenshinLaunchArgs ?? "").Trim();
@@ -236,14 +341,63 @@ public static class AppSettingsService
         s.WindowEnd = TimeText(ParseTime(s.WindowEnd));
     }
 
-    /// <summary>写设置（UTF-8 无 BOM、缩进 2 空格）。目录不存在时自动创建。</summary>
-    public static void Save(string projectRoot, AppSettings settings)
+    internal static void WriteNormalized(string projectRoot, AppSettings settings)
     {
+        ArgumentNullException.ThrowIfNull(settings);
         var path = SettingsPath(projectRoot);
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
+        Normalize(settings);
         JsonFile.Write(path, settings, WriteOptions);
+        settings.LoadedFromFallback = false;
+        settings.LoadStatus = ConfigLoadStatus.Ok;
+        settings.LoadError = null;
+    }
+
+    public static AppSettings UpdateStrict(string projectRoot, Action<AppSettings> mutate)
+    {
+        ArgumentNullException.ThrowIfNull(mutate);
+        var path = SettingsPath(projectRoot);
+        AppSettings? result = null;
+
+        JsonFile.Update(path, () =>
+        {
+            var current = LoadStrict(projectRoot);
+            mutate(current);
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            Normalize(current);
+            JsonFile.Write(path, current, WriteOptions);
+            current.LoadedFromFallback = false;
+            current.LoadStatus = ConfigLoadStatus.Ok;
+            current.LoadError = null;
+            result = current;
+        });
+
+        return result!;
+    }
+
+    /// <summary>写设置（UTF-8 无 BOM、缩进 2 空格）。目录不存在时自动创建；拒绝覆盖读取失败或磁盘基线异常的文件。</summary>
+    public static void Save(string projectRoot, AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var path = SettingsPath(projectRoot);
+
+        JsonFile.Update(path, () =>
+        {
+            if (settings.LoadedFromFallback)
+                throw new InvalidOperationException($"拒绝写入 app-settings.json：当前对象来自读取失败回退（{settings.LoadError}），原文件已保留。");
+
+            _ = LoadStrict(projectRoot);
+
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            Normalize(settings);
+            JsonFile.Write(path, settings, WriteOptions);
+            settings.LoadedFromFallback = false;
+            settings.LoadStatus = ConfigLoadStatus.Ok;
+            settings.LoadError = null;
+        });
     }
 
     /// <summary>解析 HH:mm（容错 H:mm / HHmm）。</summary>
@@ -306,5 +460,4 @@ public static class AppSettingsService
         return (start, end);
     }
 }
-
 

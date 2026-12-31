@@ -34,6 +34,7 @@
       （稳定正式版，net10.0 目标线）。PsEngine 在本工程内。
     -->
 
+    <ProjectReference Include="..\vault\Dual.Vault.csproj" />
     <PackageReference Include="Microsoft.PowerShell.SDK" Version="7.6.10" />
     <PackageReference Include="System.Net.Http.WinHttpHandler" Version="10.0.16" />
     <!-- 2026-12-10 阶段D：QQ AppSecret 安全存储（SecretStore）用 DPAPI(CurrentUser)。
@@ -53,6 +54,7 @@
          同样只开 internal 可见性：WinUI3 宿主（AccountEditDialog / AccountMgmt / AccountsPage）
          与 core-tests 共用同一份规则实现，仍不新增公共 API。 -->
     <InternalsVisibleTo Include="GenshinMulti.App" />
+    <InternalsVisibleTo Include="GenshinMulti.Tests" />
   </ItemGroup>
 
 </Project>

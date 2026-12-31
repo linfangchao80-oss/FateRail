@@ -17,6 +17,7 @@ namespace GenshinMulti.App.Views;
 public sealed partial class SchedulePage : Page
 {
     private AppSettings _settings = new();
+    private string _loadedSettingsRev = "";
 
 
 
@@ -70,16 +71,77 @@ public sealed partial class SchedulePage : Page
         ValidateScheduleWindowLive();
     }
     private CheckBox[] RailItems => RailChoices.Children.OfType<CheckBox>().ToArray();
-    private string[] RailIds => RailItems.Where(c=>c.IsChecked==true).Select(c=>(string)c.Tag).ToArray();
+    private CheckBox[] EnabledRailItems => RailItems.Where(c => c.IsEnabled).ToArray();
+    private string[] RailIds => EnabledRailItems.Where(c=>c.IsChecked==true).Select(c=>(string)c.Tag).ToArray();
     private void RailAll(object sender,RoutedEventArgs e) => PickRail(true);
     private void RailNone(object sender,RoutedEventArgs e) => PickRail(false);
     private void PickRail(bool value)
     {
-        foreach(var item in RailItems) item.IsChecked=value;
+        foreach(var item in EnabledRailItems) item.IsChecked=value;
         UpdateRailCount();
     }
-    private void UpdateRailCount() => RailCount.Text = RailItems.Length==0 ? "暂无星铁账号，请先完成登记。" :
-        $"已选 {RailIds.Length} / {RailItems.Length} 个星铁账号";
+    private int _choiceColumns = 2;
+
+    private void ScheduleRootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        var cols = e.NewSize.Width >= 660 ? 2 : 1;
+        if (cols == _choiceColumns) return;
+        _choiceColumns = cols;
+        LayoutChoiceGrid(AccountChoices);
+        LayoutChoiceGrid(RailChoices);
+    }
+
+    private void LayoutChoiceGrid(Grid grid)
+    {
+        if (grid == null) return;
+        int cols = _choiceColumns;
+        grid.ColumnDefinitions.Clear();
+        for (int c = 0; c < cols; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Clear();
+        int count = grid.Children.Count;
+        int rows = (count + cols - 1) / cols;
+        for (int r = 0; r < rows; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int i = 0; i < count; i++)
+        {
+            if (grid.Children[i] is FrameworkElement fe)
+            {
+                Grid.SetRow(fe, i / cols);
+                Grid.SetColumn(fe, i % cols);
+            }
+        }
+    }
+
+    private void UpdateRailCount()
+    {
+        var enabled = EnabledRailItems.Length;
+        RailCount.Text = RailItems.Length == 0 ? "暂无星铁账号，请先完成登记。" :
+            enabled == 0 ? $"共 {RailItems.Length} 个星铁账号（均已禁用）" :
+            enabled == RailItems.Length ? $"已选 {RailIds.Length} / {enabled} 个星铁账号" :
+            $"已选 {RailIds.Length} / {enabled} 个启用星铁账号（共 {RailItems.Length} 个）";
+        if (RailCountPill != null)
+            RailCountPill.Text = RailItems.Length == 0 ? "0 个" : $"已选 {RailIds.Length}/{enabled}";
+    }
+    private static System.Collections.Generic.Dictionary<string, bool> LoadRailEnabledMap(string root)
+    {
+        var map = new System.Collections.Generic.Dictionary<string, bool>(StringComparer.Ordinal);
+        var path = Path.Combine(root, "StarRail", "accounts.json");
+        if (!File.Exists(path)) return map;
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var doc = System.Text.Json.JsonDocument.Parse(fs);
+        if (!doc.RootElement.TryGetProperty("accounts", out var arr) || arr.ValueKind != System.Text.Json.JsonValueKind.Array)
+            return map;
+        foreach (var row in arr.EnumerateArray())
+        {
+            if (!row.TryGetProperty("uid", out var uidEl)) continue;
+            var uid = uidEl.ToString().Trim();
+            if (uid.Length == 0) continue;
+            var enabled = !row.TryGetProperty("enabled", out var en) || en.ValueKind != System.Text.Json.JsonValueKind.False;
+            map[uid] = enabled;
+        }
+        return map;
+    }
     private void LoadRailChoices()
     {
         RailChoices.Children.Clear();
@@ -92,14 +154,17 @@ public sealed partial class SchedulePage : Page
                 var uid=row.GetProperty("uid").ToString();
                 if(!System.Text.RegularExpressions.Regex.IsMatch(uid,@"\A[0-9]+\z") || !seen.Add(uid))
                     throw new InvalidDataException("UID 无效或重复");
-                var box=new CheckBox { Tag=uid, Content=row.GetProperty("name").ToString()+" · "+uid,
-                    IsChecked=_settings.Schedule.RailUids.Contains(uid) };
+                var enabled=!row.TryGetProperty("enabled", out var en) || en.ValueKind != System.Text.Json.JsonValueKind.False;
+                var label=row.GetProperty("name").ToString()+" · "+uid+(enabled ? "" : "（已禁用）");
+                var box=new CheckBox { Tag=uid, Content=label, IsEnabled=enabled,
+                    IsChecked=enabled && _settings.Schedule.RailUids.Contains(uid), MinWidth=0 };
                 box.Click+=(_,_)=>UpdateRailCount();
                 RailChoices.Children.Add(box);
             }
+            LayoutChoiceGrid(RailChoices);
             UpdateRailCount();
         }
-        catch(Exception ex) { RailChoices.Children.Clear(); RailCount.Text="读取星铁账号失败："+ex.Message; }
+        catch(Exception ex) { RailChoices.Children.Clear(); RailCount.Text="读取星铁账号失败："+ex.Message; if (RailCountPill != null) RailCountPill.Text="读取失败"; }
     }
 
     private bool _changingStartup;
@@ -179,6 +244,7 @@ public sealed partial class SchedulePage : Page
     private void LoadSettingsIntoUi()
     {
         _settings = AppSettingsService.Load(App.ProjectRoot, out var err);
+        _loadedSettingsRev = ConfigRevision.ComputeSettings(_settings);
 
         var s = _settings.Schedule;
         GamePlan.SelectedIndex = s.RailOnly ? 3 : !s.BothGames ? (!s.Enabled && s.AccountIds==null ? 1 : 0) : s.RailFirst ? 2 : 1;
@@ -192,7 +258,10 @@ public sealed partial class SchedulePage : Page
         ScheduleRunBgiToggle.IsOn = s.RunBgi;
 
         if (err is not null)
+        {
             App.Log.Report(new LogEvent("WARN", "定时任务页加载：" + err));
+            SetFeedback(ScheduleFeedback, "读取配置异常（已暂用默认值，禁止保存覆写）：" + err, false);
+        }
     }
 
     // ── 定时任务 ───────────────────────────────────────────────────────
@@ -217,10 +286,12 @@ public sealed partial class SchedulePage : Page
                         + (!a.Enabled ? "（已禁用）" : !a.RunBetterGi ? "（仅续期）" : ""),
                     IsEnabled = a.Enabled,
                     IsChecked = a.Enabled && (ids == null || ids.Contains(a.Id, StringComparer.OrdinalIgnoreCase)),
+                    MinWidth = 0,
                 };
                 item.Click += (_, _) => UpdateCount();
                 AccountChoices.Children.Add(item);
             }
+            LayoutChoiceGrid(AccountChoices);
             _choicesLoaded = true;
             ScheduleApplyButton.IsEnabled = true;
             UpdateCount();
@@ -229,6 +300,7 @@ public sealed partial class SchedulePage : Page
         {
             UpdatePlanControls();
             SetFeedback(SelectionCount, "读取账号失败：" + ex.Message, false);
+            if (GenshinCountPill != null) GenshinCountPill.Text = "读取失败";
         }
         loadedDraft=Draft();stalePlan=false;
     }
@@ -242,6 +314,8 @@ public sealed partial class SchedulePage : Page
             : SelectedIds.Length == Available.Length
                 ? $"已选全部 {Available.Length} 个启用账号（自动包含后续新增启用账号），点击「应用」保存。"
                 : $"已选 {SelectedIds.Length} / {Available.Length} 个可用账号，点击「应用」保存。";
+        if (GenshinCountPill != null)
+            GenshinCountPill.Text = Available.Length == 0 ? "0 个" : $"已选 {SelectedIds.Length}/{Available.Length}";
     }
 
     private void SelectAll_Click(object sender, RoutedEventArgs e) => SelectAccounts(true);
@@ -397,6 +471,7 @@ public sealed partial class SchedulePage : Page
     /// <param name="cfgOverride">自测注入的合成账号配置（模拟一条龙配置无效）；为空时读 accounts.json。</param>
     internal async Task<bool> ApplyScheduleAsync(bool enabled, string start, string end, bool runBgi, AppConfig? cfgOverride = null, string[]? accountIds = null)
     {
+        var expectedRev = _loadedSettingsRev;
         var candidate = new ScheduleSettings
         {
             Enabled = enabled,
@@ -424,13 +499,37 @@ public sealed partial class SchedulePage : Page
         candidate.WindowStart = AppSettingsService.TimeText(AppSettingsService.ParseTime(candidate.WindowStart));
         candidate.WindowEnd = AppSettingsService.TimeText(AppSettingsService.ParseTime(candidate.WindowEnd));
 
+        var baseline = await Task.Run(() => AppSettingsService.LoadForRead(App.ProjectRoot));
+        if (baseline.Status is ConfigLoadStatus.Corrupted or ConfigLoadStatus.Locked or ConfigLoadStatus.Error)
+        {
+            var msg = "读取配置异常（已暂用默认值，禁止修改计划任务）：" + baseline.Error;
+            await UiDispatch.RunAsync(DispatcherQueue, () => SetFeedback(ScheduleFeedback, msg, false));
+            App.Log.Report(new LogEvent("FAIL", msg));
+            return false;
+        }
+
+        if (cfgOverride == null &&
+            !string.Equals(ConfigRevision.ComputeSettings(baseline.Value), expectedRev, StringComparison.Ordinal))
+        {
+            const string msg = "桌面设置已在其他位置（如网页端）更新，请重新打开全局设置后再应用。";
+            await UiDispatch.RunAsync(DispatcherQueue, () => SetFeedback(ScheduleFeedback, msg, false));
+            App.Log.Report(new LogEvent("FAIL", msg));
+            return false;
+        }
+
         string doneMsg;
         if (candidate.Enabled)
         {
-            if ((candidate.BothGames || candidate.RailOnly) && candidate.RailUids.Length==0)
+            if (candidate.BothGames || candidate.RailOnly)
             {
-                SetFeedback(ScheduleFeedback,"请至少选择一个星铁账号",false);
-                return false;
+                var railMap = LoadRailEnabledMap(App.ProjectRoot);
+                var railRes = candidate.ResolveRailAccounts(railMap);
+                if (candidate.RailUids.Length == 0 || railRes.SelectedUids.Count == 0 ||
+                    railRes.DisabledUids.Count > 0 || railRes.MissingUids.Count > 0)
+                {
+                    SetFeedback(ScheduleFeedback, "请至少勾选一个已启用的星铁账号。若账号列表已更改，请重新进入本页。", false);
+                    return false;
+                }
             }
             if(cfgOverride==null && Automation.Load(App.ProjectRoot).Slots.Any(x=>x.Time==candidate.WindowStart ||
                 x.Mode!=0 && candidate.RailUids.Length==0 || x.Mode!=3 && candidate.AccountIds is {Length:0}))
@@ -502,10 +601,15 @@ public sealed partial class SchedulePage : Page
         }
 
         // 5) 全部成功才落盘 + 刷新
-        var settings = AppSettingsService.Load(App.ProjectRoot); // 重新 Load，避免覆盖其它段
-        settings.Schedule = candidate;
-        await Task.Run(() => AppSettingsService.Save(App.ProjectRoot, settings));
-        _settings = settings;
+        AppSettings? saved = null;
+        var revToUse = cfgOverride == null ? expectedRev : ConfigRevision.ComputeSettings(baseline.Value);
+        var newRev = await Task.Run(() => ConfigStore.UpdateSettingsChecked(App.ProjectRoot, revToUse, s =>
+        {
+            s.Schedule = candidate;
+            saved = s.Clone();
+        }));
+        _settings = saved!;
+        _loadedSettingsRev = newRev;
         await UiDispatch.RunAsync(DispatcherQueue,()=>{loadedDraft=Draft();});
         App.Log.Report(new LogEvent("STEP",
             $"定时任务已应用：Enabled={candidate.Enabled}，每天 {candidate.WindowStart} 拉起，窗口 " +
@@ -537,6 +641,7 @@ public sealed partial class SchedulePage : Page
             Content = content,
             CloseButtonText = "确定",
         };
+        App.ApplyDialogTheme(dlg);
         App.Log.Report(new LogEvent("STEP", $"定时任务弹框已弹出：「{title}」"));
         if (App.HasArg("--selftest-schedule-p0"))
         {
@@ -552,9 +657,26 @@ public sealed partial class SchedulePage : Page
     private async void ScheduleUnregisterButton_Click(object sender, RoutedEventArgs e)
     {
         if(!CheckCurrentPlan())return;
+        var expectedRev = _loadedSettingsRev;
         SetScheduleBusy(true);
         try
         {
+            var baseline = await Task.Run(() => AppSettingsService.LoadForRead(App.ProjectRoot));
+            if (baseline.Status is ConfigLoadStatus.Corrupted or ConfigLoadStatus.Locked or ConfigLoadStatus.Error)
+            {
+                var error = "读取配置异常（禁止注销计划任务）：" + baseline.Error;
+                await UiDispatch.RunAsync(DispatcherQueue, () => SetFeedback(ScheduleFeedback, error, false));
+                App.Log.Report(new LogEvent("FAIL", error));
+                return;
+            }
+            if (!string.Equals(ConfigRevision.ComputeSettings(baseline.Value), expectedRev, StringComparison.Ordinal))
+            {
+                const string error = "桌面设置已在其他位置（如网页端）更新，请重新打开全局设置后再注销。";
+                await UiDispatch.RunAsync(DispatcherQueue, () => SetFeedback(ScheduleFeedback, error, false));
+                App.Log.Report(new LogEvent("FAIL", error));
+                return;
+            }
+
             var (ok, msg) = await Task.Run(() => ScheduleService.Unregister());
             if (!ok)
             {
@@ -562,10 +684,14 @@ public sealed partial class SchedulePage : Page
                 return;
             }
 
-            var settings = AppSettingsService.Load(App.ProjectRoot);
-            settings.Schedule.Enabled = false;
-            AppSettingsService.Save(App.ProjectRoot, settings);
-            _settings = settings;
+            AppSettings? saved = null;
+            var newRev = await Task.Run(() => ConfigStore.UpdateSettingsChecked(App.ProjectRoot, expectedRev, s =>
+            {
+                s.Schedule.Enabled = false;
+                saved = s.Clone();
+            }));
+            _settings = saved!;
+            _loadedSettingsRev = newRev;
             await UiDispatch.RunAsync(DispatcherQueue, () => {ScheduleEnabledToggle.IsOn = false;loadedDraft=Draft();});
 
             App.Log.Report(new LogEvent("STEP", "定时任务已注销：" + msg));
@@ -812,8 +938,6 @@ public sealed partial class SchedulePage : Page
     private static string Sha256Hex(byte[] bytes)
         => Convert.ToHexString(SHA256.HashData(bytes));
 }
-
-
 
 
 

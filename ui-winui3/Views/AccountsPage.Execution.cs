@@ -207,10 +207,12 @@ public sealed partial class AccountsPage
         var snap = await RunOnUiFuncAsync(() => Task.FromResult((
             ForceToday: TglForceToday.IsChecked == true,
             SkipGap: TglSkipGap.IsChecked == true,
-            RunBgi: TglRunBgi.IsChecked == true)));
+            RunBgi: TglRunBgi.IsChecked == true,
+            PickedIds: _rows.Where(r => r.Enabled && r.IsPicked).Select(r => r.Id).ToHashSet(StringComparer.Ordinal))));
         var forceToday = snap.ForceToday;
         var skipGap = snap.SkipGap;
         var runBgi = snap.RunBgi;
+        var pickedIds = snap.PickedIds;
 
         try
         {
@@ -271,7 +273,17 @@ public sealed partial class AccountsPage
                 return;
             }
 
-            // 统计：可跑 / 今天已跑 / 过期（照抄旧 BtnRunAll_Click；
+            // 仅对本页首列已勾选的启用账号执行局部批跑（不影响定时任务与双游联跑）
+            var targetAccounts = _accounts
+                .Where(a => pickedIds.Contains(a.Id))
+                .ToList();
+            if (targetAccounts.Count == 0)
+            {
+                await ShowInfoAsync("请先勾选批跑账号", "请先在账号列表首列勾选至少一个已启用的账号后再批量执行。");
+                return;
+            }
+
+            // 统计：可跑 / 今天已跑 / 过期（仅针对已勾选账号；
             // forceToday / skipGap 用方法入口快照值，此处不再碰 XAML 控件）
             var ignoreToday = forceToday || skipGap;
             var dayKey = DateTime.Now.ToString("yyyyMMdd");
@@ -279,19 +291,19 @@ public sealed partial class AccountsPage
                 ? new List<string>()
                 : await Task.Run(() => DailyRunner.ReadDoneState(root, dayKey));
 
-            var expired = _accounts
+            var expired = targetAccounts
                 .Where(a => a.ExpiredText is "已过期" or "快照缺失")
                 .Select(a => a.Id)
                 .ToList();
             // 账号禁用过滤（与 DailyRunner.BuildPlan 同规则：cfg 按 id 对照、缺失配置按启用）：
             // 批跑会排除这些账号，确认框统计与 BuildPlan 同步，避免误报可跑数量。
-            var disabled = _accounts
+            var disabled = targetAccounts
                 .Where(a => cfg.Accounts.FirstOrDefault(c => c.Id == a.Id) is { Enabled: false })
                 .Select(a => a.Id)
                 .ToList();
-            var runnable = _accounts.Count(a => !expired.Contains(a.Id) && !disabled.Contains(a.Id));
-            var doneCount = _accounts.Count(a => done.Contains(a.Id, StringComparer.Ordinal));
-            var toRun = _accounts.Count(a =>
+            var runnable = targetAccounts.Count(a => !expired.Contains(a.Id) && !disabled.Contains(a.Id));
+            var doneCount = targetAccounts.Count(a => done.Contains(a.Id, StringComparer.Ordinal));
+            var toRun = targetAccounts.Count(a =>
                 !expired.Contains(a.Id) && !disabled.Contains(a.Id) &&
                 (ignoreToday || !done.Contains(a.Id, StringComparer.Ordinal)));
 
@@ -303,13 +315,13 @@ public sealed partial class AccountsPage
                 if (doneCount > 0 && !ignoreToday)
                 {
                     await ShowInfoAsync("今天都跑过了",
-                        $"今天都跑过了（{doneCount}/{_accounts.Count} 个账号已在 out\\state\\{dayKey}.json 里）。\n\n" +
+                        $"已勾选账号今天都跑过了（{doneCount}/{targetAccounts.Count} 个账号已在 out\\state\\{dayKey}.json 里）。\n\n" +
                         "如需重跑，请勾选「重跑今天」，或勾选「跳过间隔」（调试总开关，会一并绕过）。" + disabledNote);
                 }
                 else
                 {
                     await ShowInfoAsync("无可执行账号",
-                        $"没有可执行的账号（可跑 {runnable} 个，其中已过期 {expired.Count} 个、已禁用 {disabled.Count} 个）。");
+                        $"已勾选账号中没有可执行的账号（可跑 {runnable} 个，其中已过期 {expired.Count} 个、已禁用 {disabled.Count} 个）。");
                 }
                 return;
             }
@@ -325,14 +337,14 @@ public sealed partial class AccountsPage
             var sb = new StringBuilder();
             if (runBgi)
             {
-                sb.AppendLine($"即将依次执行 {toRun} 个账号" +
+                sb.AppendLine($"即将依次执行已勾选的 {toRun} 个账号" +
                     (skipGap ? "（跳过账号间隔）" : "（顺序随机，间隔 " + gapMin + "–" + gapMax + " 分钟）") +
                     "。");
                 sb.AppendLine($"含 BetterGI 日常，每号约 {perAccount:0} 分钟，预计总耗时约 {estimate / 60:0.0} 小时。");
             }
             else
             {
-                sb.AppendLine($"即将依次执行 {toRun} 个账号" +
+                sb.AppendLine($"即将依次执行已勾选的 {toRun} 个账号" +
                     (skipGap ? "（跳过账号间隔）" : "（顺序随机，间隔 " + gapMin + "–" + gapMax + " 分钟）") +
                     $"，预计总耗时约 {estimate:0} 分钟。");
             }
@@ -341,7 +353,7 @@ public sealed partial class AccountsPage
             if (doneCount > 0 && ignoreToday)
             {
                 // 「仍会再跑」只统计启用账号：禁用账号即使今天已跑过也不会被批跑（与 BuildPlan 同步）
-                var doneRerun = _accounts.Count(a =>
+                var doneRerun = targetAccounts.Count(a =>
                     done.Contains(a.Id, StringComparer.Ordinal) && !disabled.Contains(a.Id));
                 if (doneRerun > 0)
                 {
@@ -370,7 +382,7 @@ public sealed partial class AccountsPage
                     var hist = LoginHistoryService.Load(root);
                     var now = DateTimeOffset.Now;
                     var list = new List<string>();
-                    foreach (var a in _accounts)
+                    foreach (var a in targetAccounts)
                     {
                         var c = LoginHistoryService.Check(hist, a.Id, now);
                         if (!c.Ok)
@@ -392,10 +404,10 @@ public sealed partial class AccountsPage
                               "「今天已跑过」限制本次均不生效。");
             }
 
-            var confirm = await ConfirmAsync("确认全部执行", sb.ToString());
+            var confirm = await ConfirmAsync("确认批量执行", sb.ToString());
             if (confirm != ContentDialogResult.Primary) return;
 
-            // 执行：BatchOptions 参数语义严格照抄旧版
+            // 执行：BatchOptions 参数语义严格照抄旧版，仅传入已勾选账号子集
             var options = new BatchOptions(
                 RandomizeOrder: cfg.Policy.RandomizeOrder,
                 GapMinutesMin: gapMin,
@@ -408,7 +420,7 @@ public sealed partial class AccountsPage
                 AccountOrder: cfg.Policy.AccountOrder,
                 UseAccountOrder: cfg.Policy.UseAccountOrder);
 
-            var batch = await RunHost.Instance.RunBatchAsync(_accounts, cfg, root, options);
+            var batch = await RunHost.Instance.RunBatchAsync(targetAccounts, cfg, root, options);
             if (batch is null) return;
 
             foreach (var r in batch.Reports) _lastResultsLocal[r.AccountId] = r.Result;

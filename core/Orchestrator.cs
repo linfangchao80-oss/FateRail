@@ -75,7 +75,7 @@ public sealed class Orchestrator
         bool forceLoginInterval = false,
         string loginSource = "gui",
         bool switchOnly = false, DateTimeOffset? retryLogin=null,
-        int? bgiTimeoutMinutes = null)
+        int? bgiTimeoutMinutes = null, bool verifyCandidate = false)
     {
         var report = new RunReport
         {
@@ -83,12 +83,33 @@ public sealed class Orchestrator
             Uid = acct.Uid,
         };
         var sw = Stopwatch.StartNew();
+        OwnedProcesses.BeginAttempt();
         var credDir = Path.Combine(_projectRoot, "out", "creds");
         var uid = acct.Uid;
         var snap = acct.Snapshot;
 
         void Stage(string name) => report.Stages[name] = Math.Round(sw.Elapsed.TotalSeconds, 1);
         void Log(string level, string msg) => Emit(progress, level, msg, acct.Id);
+
+        var snapshots = await Task.Run(() => new AccountService().LoadSnapshots(_projectRoot), ct);
+        if (string.IsNullOrWhiteSpace(uid) && snapshots.TryGetValue(snap,out var legacy))
+            uid = legacy.Uid ?? "";
+        if (!switchOnly && !System.Text.RegularExpressions.Regex.IsMatch(uid ?? "", @"\A[0-9]{1,20}\z"))
+            return Finish(report, "failed", "账号和快照缺少可核验 UID，请在账号管理中补录", sw, progress, acct.Id);
+        uid ??= "";
+        report.Uid = uid;
+        var key = "G:" + (string.IsNullOrWhiteSpace(acct.Uid) ? acct.Id : uid);
+        var limits = Automation.Load(_projectRoot);
+        var original = snap;
+        var hold=LoginHolds.ForLaunch(_projectRoot,key,switchOnly);
+        if (hold is {RestoredAt:null})
+        {
+            if (!verifyCandidate || (!hold.Pending && !(forceLoginInterval && hold.Candidate==null)))
+                return Finish(report, "skipped", LoginHolds.Guidance, sw, progress, acct.Id);
+            snap = hold.Candidate ?? original;
+        }
+        else if (verifyCandidate)
+            return Finish(report,"failed","验证记录已变化，请刷新",sw,progress,acct.Id);
 
         if (GenshinPath.Error(cfg.Game) is string pathError)
             return Finish(report,"failed",pathError,sw,progress,acct.Id);
@@ -113,12 +134,13 @@ public sealed class Orchestrator
         }
 
         // ── 0) 前置：快照存在 + 未过期 ──────────────────────────────
-        var snapshots = await Task.Run(() => new AccountService().LoadSnapshots(_projectRoot), ct);
         if (!snapshots.TryGetValue(snap, out var snapInfo))
         {
             return Finish(report, "skipped", $"快照 '{snap}' 不存在", sw, progress, acct.Id);
         }
 
+        if ((verifyCandidate || !string.IsNullOrEmpty(snapInfo.Uid)) && uid.Length>0 && snapInfo.Uid!=uid)
+            return Finish(report,"failed","快照与目标 UID 不符，已拒绝恢复",sw,progress,acct.Id);
         var expireHours = cfg.Policy.CredentialExpireHours;
         var warnHours = cfg.Policy.CredentialWarnHours;
         if (snapInfo.AgeHours > expireHours)
@@ -160,6 +182,27 @@ public sealed class Orchestrator
 
         // 恢复后、启动游戏前采集多维只读身份基线（UidInfo.txt 启动前 mtime + 全部 USD_<uid>_* 指纹，
         // 涵盖 Restore 刚补建的 USD 块以及其余账号的 USD 块），不依赖预写的 __LastUid___。
+        var signals = new LoginSignals();
+        async Task<RunReport> ExpiredAsync(bool stopBgi = false)
+        {
+            report.LoginExpired = true;
+            try { report.FirstExpiry = LoginHolds.MarkExpired(_projectRoot, key); }
+            catch (Exception) { Log("WARN", "掉线记录写入失败，请检查目录权限"); }
+            if (verifyCandidate && snap!=original && report.FirstExpiry==true)
+            {
+                try { LoginHolds.ArchiveCandidate(credDir,snap,original); }
+                catch(Exception){ Log("WARN","失效的候选快照归档失败"); }
+            }
+            if (report.FirstExpiry == true && progress is ILoginExpirySink sink)
+            {
+                sink.NotifyLoginExpired(key);
+                report.ExpiryAlertSubmitted = true;
+            }
+            Log("FAIL", LoginHolds.Guidance);
+            if (stopBgi) await EnsureBetterGiExitedAsync(progress);
+            await TryGracefulExitAsync(progress, ct);
+            return Finish(report, "failed", LoginHolds.Guidance, sw, progress, acct.Id);
+        }
         var liveUidBaseline = LiveUidProbe.CaptureBaseline();
 
         // ── 2) 启动游戏 ─────────────────────────────────────────────
@@ -192,6 +235,8 @@ public sealed class Orchestrator
         // ── 3) 自动登录（阻塞，1-5 分钟） ───────────────────────────
         Log("STEP", $"自动完成登录页（目标 UID {uid}）");
         using var tracked=ObserveGame();
+        if (tracked==null || !OwnedProcesses.Matches(tracked))
+            return Finish(report,"failed","启动进程归属未确认，禁止自动点击",sw,progress,acct.Id);
         string ExitInfo(){
             try{
                 if(tracked==null)return "未取得游戏进程，退出原因未知";
@@ -199,32 +244,43 @@ public sealed class Orchestrator
                 return $"游戏提前退出 · PID {tracked.Id} · 退出码 {tracked.ExitCode} (0x{tracked.ExitCode:X8})，原因待核实";
             }catch{return "无法读取游戏退出码";}
         }
-        var bgiAvailable=!skipBetterGi && acct.RunBetterGi && File.Exists(Path.Combine(ResolveBetterGi(acct,cfg).Root,"BetterGI.exe"));
-        var nativeLimit=bgiAvailable?150:300;
-        // 原生像素识别卡在 Loading 时，BGI 已有能接管开门/进入世界的流程。
-        // 给冷启动留出 30 秒，仍停在 Loading 就提前松开原生等待，避免白白耗到 150 秒。
-        var loadingHandoffSeconds=bgiAvailable?30:0;
+        // Only native login may operate before independent identity verification.
+        var nativeLimit=limits.LoginSeconds;
+        var loginDeadline=DateTime.UtcNow.AddSeconds(nativeLimit);
+        const int loadingHandoffSeconds=0;
         Log("INFO",$"原生登录上限 {nativeLimit} 秒");
-        if(loadingHandoffSeconds>0) Log("INFO",$"连续 Loading 达 {loadingHandoffSeconds} 秒将提前交由 BGI 接管");
+
         AutoEnterResult? enter = null;
         try
         {
-            enter = await Task.Run(() => InvokeAutoEnter(uid, progress, acct.Id, nativeLimit, loadingHandoffSeconds, ct), ct);
+            using var login = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var native = Task.Run(() => InvokeAutoEnter(tracked, uid, progress, acct.Id, nativeLimit, loadingHandoffSeconds, login.Token), login.Token);
+            while (!native.IsCompleted)
+            {
+                if (signals.Expired() || DateTime.UtcNow >= loginDeadline || ct.IsCancellationRequested)
+                {
+                    login.Cancel();
+                    break;
+                }
+                await Task.WhenAny(native, Task.Delay(1000));
+            }
+            try { enter = await native; }
+            catch (Exception) when (!ct.IsCancellationRequested && login.IsCancellationRequested)
+            {
+                if (signals.Expired()) return await ExpiredAsync();
+                throw new TimeoutException($"登录阶段超过 {nativeLimit} 秒");
+            }
+            if (signals.Expired()) return await ExpiredAsync();
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
         {
+            if (signals.Expired()) return await ExpiredAsync();
             var reason=$"自动进入异常 · {ExitInfo()} · PowerShell {ex.GetType().Name} 0x{ex.HResult:X8} · {ex.Message}";
             Log("FAIL",reason);
             await TryGracefulExitAsync(progress, ct);
             return Finish(report, "failed",reason, sw, progress, acct.Id);
         }
-
-        // 记录「BetterGI 是否已在接管登录时启动」及其日志起始偏移，供第 6 步复用，
-        // 避免 BGI 单实例下二次 startOneDragon 导致任务重启/状态混乱。
-        var bgiAlreadyRunning = false;
-        DateTime? bgiLogStartDate = null;
-        long bgiLogStartOffset = -1;
 
         report.Clicks = enter.Clicks;
         report.FinalStage = enter.Stage;
@@ -248,7 +304,7 @@ public sealed class Orchestrator
             bool loginFormStage = string.Equals(enter.Stage, "LoginForm", StringComparison.OrdinalIgnoreCase);
             // rumi 2026-12-10 第 3 项：UID 明确不符 = 已到 InWorld、FinalUid 非空且 != 目标 uid。
             // 判据只看 Stage+FinalUid（LoginIdentity 纯逻辑），不用 Message 中文文案做判据；
-            // FinalUid 为空是「UID 未知」，不算明确错号，接管与否维持既有语义。
+            // 未知身份不会启动 BetterGI。
             bool identityMismatch = LoginIdentity.IsExplicitUidMismatch(enter.Stage, enter.FinalUid, uid);
             if (identityMismatch)
             {
@@ -270,129 +326,47 @@ public sealed class Orchestrator
                 Log("FAIL", $"自动进入未成功 —— {enter.Message}");
             }
 
-            // rumi 2026-11-30 新增：凭证失效时 BGI 也进不去，直接走原有失败路径。
-            // 其它原因（超时卡在开门界面 / 画面识别失灵）且本轮要跑 BGI 时，
-            // 让 BetterGI 接管登录——它有「自动开门」触发器，自己能把游戏点到世界里。
-            // rumi 2026-12-10 第 3 项追加：UID 明确不符（identityMismatch）同样禁止接管，
-            // 直接失败收尾，防止把日常跑到错误账号上；UID 未知（FinalUid 空）不算错号，
-            // 是否接管维持既有语义。
             if(tracked?.HasExited==true){
+                if (signals.Expired()) return await ExpiredAsync();
                 var reason=ExitInfo();Log("FAIL",reason);
                 return Finish(report,"failed",reason,sw,progress,acct.Id);
             }
-            bool bgiTakeover = !skipBetterGi && !loginFormStage && !identityMismatch && acct.RunBetterGi;
-            if (bgiTakeover)
-            {
-                Log("STEP",(earlyHandoff ? "连续 Loading 无进展，提前改由 BetterGI 接管登录，等待游戏进入世界…" : "改由 BetterGI 接管登录（它自带自动开门），等待游戏进入世界…"));
-                var (takeover, takeoverLogDate, takeoverLogOffset, takeoverStartedBgi) =
-                    await WaitForInWorldViaBetterGiAsync(cfg, acct, progress, ct);
-                if (takeover)
-                {
-                    // 接管时 BGI 已启动一条龙：记录状态、日志起始日期与偏移，第 6 步不再二次启动。
-                    bgiAlreadyRunning = true;
-                    bgiLogStartDate = takeoverLogDate;
-                    bgiLogStartOffset = takeoverLogOffset;
-                    Log("OK", "BetterGI 已把游戏带入世界，继续后续流程");
-                    Stage("bgi_takeover");
-                    enter = new AutoEnterResult
-                    {
-                        Success = true, Stage = "InWorld", FinalUid = enter.FinalUid,
-                        Clicks = enter.Clicks, ElapsedSeconds = enter.ElapsedSeconds, Message = "BetterGI 接管成功",
-                    };
-                }
-                else
-                {
-                    Log("FAIL", "BetterGI 接管后仍未进入世界，按登录失败处理");
-                    // rumi 2026-12-10 第 7 项：接管失败清理——只清「本轮接管启动」的 BetterGI
-                    // （takeoverStartedBgi：启动前已有用户自己的 BGI 时绝不擅关；credExpired /
-                    // identityMismatch 等不启动 BGI 的分支根本不进本分支）。先关 BGI 再关游戏，
-                    // 与 EmergencyStopAsync 同序，避免 BGI 自动触发器干扰游戏退出（Alt+F4 要前台）。
-                    // 清理失败只记 WARN、保留原失败原因，不抛异常覆盖主失败；EnsureBetterGiExitedAsync
-                    // 保持既有优雅语义（等 30s → CloseMainWindow → 等 30s → WARN，绝不 Kill）。
-                    // 成功接管路径不清理（第 6 步复用同一 BGI）；取消路径由上层取消收尾统一清理，
-                    // 不会走到这里（WaitForInWorldViaBetterGiAsync 内取消一律抛 OperationCanceledException）。
-                    if (takeoverStartedBgi)
-                    {
-                        try
-                        {
-                            await EnsureBetterGiExitedAsync(progress);
-                        }
-                        catch (Exception ex)
-                        {
-                            Log("WARN", $"接管失败后清理 BetterGI 异常（保留原失败原因）：{ex.Message}");
-                        }
-                    }
-                    await TryGracefulExitAsync(progress, ct);
-                    return Finish(report, "failed", $"自动进入未成功：{enter.Message}", sw, progress, acct.Id);
-                }
-            }
-            else
-            {
-                await TryGracefulExitAsync(progress, ct);
-                // rumi 2026-12-10 第 3 项：UID 明确不符时失败原因直写「UID 不符」，
-                // 不依赖 PS Message 文案；其余原因沿用原 Message。
-                string failReason = identityMismatch
+            await TryGracefulExitAsync(progress, ct);
+            if (signals.Expired()) return await ExpiredAsync();
+            string failReason = identityMismatch
                     ? $"登录 UID 与目标不符：期望 {uid}，实际 {enter.FinalUid}"
                     : $"自动进入未成功：{enter.Message}";
-                return Finish(report, "failed", failReason, sw, progress, acct.Id);
-            }
+            return Finish(report, "failed", failReason, sw, progress, acct.Id);
         }
-        Log("OK", $"自动进入成功（阶段={enter.Stage} 点击={enter.Clicks} 次 耗时={enter.ElapsedSeconds}s）");
+        Log("INFO", $"疑似已进入世界，等待本次 UID 核验（阶段={enter.Stage} 点击={enter.Clicks} 次 耗时={enter.ElapsedSeconds}s）");
         Stage("login");
 
-        // ── 3b) 进世界实时 UID 核验闭环（全路径无条件执行：含 BGI 接管与 usdBefore == null） ──
+        // 所有正式任务都必须先确认独立身份。
         // 注册表 __LastUid___ 在第 1 步已被预写为目标值，不能单独证明实际登录身份；
         // 综合 UidInfo.txt（游戏独立写入）、全部 USD_<uid>_* 指纹变化、以及 Get-GenshinLiveUid 实时核验。
         var liveEval = await VerifyInWorldIdentityAsync(
-            uid, liveUidBaseline, bgiAlreadyRunning, progress, ct, acct.Id);
+            uid, liveUidBaseline, signals, loginDeadline, ct);
+        if (signals.Expired()) return await ExpiredAsync();
         if (!string.IsNullOrEmpty(liveEval.ObservedUid))
         {
             report.FinalUid = liveEval.ObservedUid;
         }
-        if (liveEval.Verdict == LiveUidProbe.Verdict.Mismatch || liveEval.Verdict == LiveUidProbe.Verdict.Unknown)
+        if (liveEval.Verdict != LiveUidProbe.Verdict.IndependentVerified)
         {
             var reason = liveEval.Verdict == LiveUidProbe.Verdict.Mismatch
                 ? $"进入世界后实时 UID 核验不符：{liveEval.Detail}"
+                : DateTime.UtcNow >= loginDeadline ? $"登录核验超过 {nativeLimit} 秒，未确认本轮 UID：{liveEval.Detail}"
                 : $"进入世界后无法确认实时 UID：{liveEval.Detail}";
             Log("FAIL", reason);
-            if (bgiAlreadyRunning)
-            {
-                await AbortBetterGiImmediatelyAsync(progress, "防串号急停");
-            }
             await TryGracefulExitAsync(progress, ct);
             return Finish(report, "failed", reason, sw, progress, acct.Id);
         }
 
         var liveIndependentVerified = liveEval.Verdict == LiveUidProbe.Verdict.IndependentVerified;
-        if (liveIndependentVerified)
-        {
-            Log("OK", $"进世界实时身份核验通过：{liveEval.Detail}" +
-                      (string.IsNullOrEmpty(usdBefore) ? "（目标原无 USD 块，已通过独立信号闭环核验）" : ""));
-        }
-        else
-        {
-            Log("WARN", $"{liveEval.Detail}；将在后续监控与退出后继续实时复核 UID");
-        }
+        Log("OK", $"进世界实时身份核验通过：{liveEval.Detail}" +
+            (string.IsNullOrEmpty(usdBefore) ? "（目标原无 USD 块，已通过独立信号闭环核验）" : ""));
 
-        // 登录成功 → 立刻记录登录历史（16h 间隔硬约束的数据来源）
-        try
-        {
-            var stamp=DateTimeOffset.Now;
-            LoginHistoryService.RecordLogin(_projectRoot, acct.Id, stamp, loginSource);
-            report.LoggedInAt=stamp;
-            Log("INFO", $"已记录登录历史（source={loginSource}）");
-        }
-        catch (Exception ex)
-        {
-            Log("WARN", $"记录登录历史失败：{ex.Message}");
-        }
-
-        // ── 5) 等待稳定（BGI 接管路径零盲等；普通路径可取消且避免 60~90s 冗余空等） ──
-        if (bgiAlreadyRunning)
-        {
-            Log("INFO", "BetterGI 已在接管运行中，跳过落盘盲等，立即进入 BGI 状态监控与日志轮询");
-        }
-        else
+        // 等待稳定期间继续检查身份。
         {
             try
             {
@@ -408,8 +382,22 @@ public sealed class Orchestrator
             }
         }
         Stage("settle");
+        if (signals.Expired()) return await ExpiredAsync();
+        if (tracked?.HasExited==true || !IsProcessRunning("YuanShen"))
+            return Finish(report,"failed","启动日常前游戏已退出",sw,progress,acct.Id);
 
-        // ── 6) BetterGI 日常（第 2 步跳过；第 3 步实现） ────────────
+        signals.IndependentWorld=liveIndependentVerified;
+        // 登录历史只记录通过稳定期的会话。
+        try
+        {
+            var stamp=DateTimeOffset.Now;
+            LoginHistoryService.RecordLogin(_projectRoot, acct.Id, stamp, loginSource);
+            report.LoggedInAt=stamp;
+            Log("INFO", $"已记录登录历史（source={loginSource}）");
+        }
+        catch (Exception ex) { Log("WARN", $"记录登录历史失败：{ex.Message}"); }
+
+        // BetterGI 日常
         string? bgiPartialReason = null;
         if (skipBetterGi)
         {
@@ -426,16 +414,22 @@ public sealed class Orchestrator
             {
                 bgi = await RunBetterGiAsync(
                     cfg, acct, progress, ct,
-                    alreadyRunning: bgiAlreadyRunning,
-                    logStartOffset: bgiLogStartOffset,
-                    logStartDate: bgiLogStartDate,
+                    limits: limits, verifiedUid: uid,
                     timeoutMinutesOverride: bgiTimeoutMinutes,
                     liveUidBaseline: liveUidBaseline,
-                    liveIndependentVerified: liveIndependentVerified);
+                    liveIndependentVerified: liveIndependentVerified, signals: signals);
+                if (signals.Expired()) return await ExpiredAsync(true);
             }
             catch (OperationCanceledException)
             {
                 throw;
+            }
+            catch (TimeoutException ex)
+            {
+                if (signals.Expired()) return await ExpiredAsync(true);
+                await EnsureBetterGiExitedAsync(progress);
+                await TryGracefulExitAsync(progress, ct);
+                return Finish(report, "failed", ex.Message, sw, progress, acct.Id);
             }
             catch (LiveIdentityMismatchException ex)
             {
@@ -462,6 +456,8 @@ public sealed class Orchestrator
                           (string.IsNullOrEmpty(dr.RawMessage) ? "" : $"（BGI 日志：{dr.RawMessage}）"));
             }
 
+            if (bgi.LaunchUnconfirmed)
+                return Finish(report,"failed","BetterGI 进程归属无法确认，已停止并保留现场，请人工核对",sw,progress,acct.Id);
             if (!bgi.Started)
             {
                 // BGI 启动失败（exe 不存在 / 进程没起来）：标 partial，继续第 7–8 步退出+续期。
@@ -506,12 +502,14 @@ public sealed class Orchestrator
         if (!skipBetterGi)
         {
             await WaitBetterGiExitAsync(progress, ct);
+            if(IsProcessRunning("BetterGI")) return Finish(report,"failed","助手未退出，保留原凭证",sw,progress,acct.Id);
         }
 
         // ── 8) 续期：退出后的 UID 才由游戏回写；不匹配时绝不覆盖旧快照 ──
         Log("INFO", "退出后等待 12 秒");
         await Task.Delay(TimeSpan.FromSeconds(12), ct);
 
+        if (signals.Expired()) return await ExpiredAsync();
         var observedUid = await WaitForExitUidAsync(uid, progress, ct);
         if (observedUid != uid)
         {
@@ -522,16 +520,41 @@ public sealed class Orchestrator
                 sw, progress, acct.Id);
         }
 
+        if (signals.Expired()) return await ExpiredAsync();
+        if(!signals.CanRenew)
+            return Finish(report,"partial","缺少完整的本轮登录日志，保留原凭证，请检查日志权限及格式",sw,progress,acct.Id);
         Log("STEP", $"续期快照 {snap}");
         try
         {
             ct.ThrowIfCancellationRequested();
             // 快照续期是短耗时原子加密写盘：调用前响应取消，写入过程不中途中断，避免破坏快照。
-            var renew = await Task.Run(() => InvokeRenew(snap, credDir, uid), ct);
+            var renew = await Task.Run(() => {
+                if (!verifyCandidate)
+                {
+                    if(LoginHolds.Held(_projectRoot,key)) throw new InvalidDataException("续期前账号已暂停");
+                    return InvokeRenew(original,credDir,uid);
+                }
+                var stage=Directory.CreateDirectory(Path.Combine(credDir,".renew-"+Guid.NewGuid().ToString("N"))).FullName;
+                var next=Path.Combine(stage,original+".lkcred");
+                try {
+                    var result=InvokeRenew(original,stage,uid);
+                    if(result.Uid!=uid) throw new InvalidDataException("续期身份不匹配");
+                    LoginHolds.CommitSnapshot(_projectRoot,key,original,hold!,()=>{
+                        ct.ThrowIfCancellationRequested();
+                        File.Move(next,Path.Combine(credDir,original+".lkcred"),true);
+                    },null,uid,next);
+                    return result;
+                } finally {File.Delete(next);if(!Directory.EnumerateFileSystemEntries(stage).Any())Directory.Delete(stage);}
+            },ct);
             var renewUid = renew.Uid ?? "";
             if (renewUid == uid)
             {
                 report.Renewed = true;
+                if (verifyCandidate && snap!=original)
+                {
+                    try { LoginHolds.ArchiveCandidate(credDir,snap,original); }
+                    catch(Exception) { Log("WARN","已验证，候选快照归档失败，文件仍保留"); }
+                }
                 Log("OK", $"续期成功（UID={renewUid} 值数={renew.ValueCount}）");
             }
             else
@@ -648,6 +671,16 @@ public sealed class Orchestrator
     /// 救命开关（--emergency-stop）：先关 BetterGI（CloseMainWindow），再关游戏（优雅退出），绝不 Kill。
     /// 两者都未运行时立即返回并记「无需停止」。
     /// </summary>
+    public async Task StopOwnedAsync(IProgress<LogEvent> progress)
+    {
+        foreach (var p in Process.GetProcessesByName("BetterGI"))
+            using (p) OwnedProcesses.TryStopOwned(p,owned=>owned.CloseMainWindow());
+        if (!await WaitGoneAsync("BetterGI",TimeSpan.FromSeconds(30),CancellationToken.None))
+            throw new TimeoutException("助手仍在运行，禁止继续切号");
+        if (!await EnsureGameExitedAsync(progress) || IsProcessRunning("BetterGI"))
+            throw new TimeoutException("本轮进程尚未确认退出");
+    }
+
     public async Task EmergencyStopAsync(IProgress<LogEvent> progress)
     {
         var bgiProcs = Process.GetProcessesByName("BetterGI");
@@ -681,7 +714,7 @@ public sealed class Orchestrator
         if (gameCount > 0)
         {
             Emit(progress, "STEP", $"紧急停止：关游戏（{gameCount} 个进程，优雅退出，不 Kill）", null);
-            var exited = await GracefulExitAsync(progress, CancellationToken.None);
+            var exited = await GracefulExitAsync(progress, CancellationToken.None,true);
             if (exited)
                 Emit(progress, "OK", "游戏已退出", null);
             else
@@ -744,14 +777,14 @@ public sealed class Orchestrator
     }
 
     private AutoEnterResult InvokeAutoEnter(
-        string uid, IProgress<LogEvent> progress, string accountId, int limit, int loadingHandoffSeconds = 0, CancellationToken ct = default)
+        Process tracked, string uid, IProgress<LogEvent> progress, string accountId, int limit, int loadingHandoffSeconds = 0, CancellationToken ct = default)
     {
         var uidEsc = EscapePsString(uid);
         // 阻塞调用（1-5 分钟）：用 InvokeScriptObject 流式执行，传入 ct 支持随时中断。
         // Start-GenshinAutoEnter 内部会 Assert-Elevated、自动识别页面并点击。
         // 结果用 ConvertTo-Json -Compress 单行输出，C# 反序列化。
         var script =
-            "$r = Start-GenshinAutoEnter -TargetUid '" + uidEsc + "' -TimeoutSeconds " + limit + " -IntervalSeconds 5 -LoadingHandoffSeconds " + loadingHandoffSeconds + "; " +
+            "$r = Start-GenshinAutoEnter -OwnerId " + tracked.Id + " -OwnerTicks " + tracked.StartTime.ToUniversalTime().Ticks + " -TargetUid '" + uidEsc + "' -TimeoutSeconds " + limit + " -IntervalSeconds 5 -LoadingHandoffSeconds " + loadingHandoffSeconds + "; " +
             "$r | ConvertTo-Json -Depth 3 -Compress";
 
         return _ps.InvokeScriptObject<AutoEnterResult>(script,
@@ -884,15 +917,17 @@ public sealed class Orchestrator
                 psi.ArgumentList.Add(arg);
 
             using var launched = Process.Start(psi);
+            OwnedProcesses.Remember(launched,exe);
         }, ct);
 
-        // 等 YuanShen 进程出现（120s）
-        using var proc = await WaitProcessAsync("YuanShen", TimeSpan.FromSeconds(120), ct);
+        // 进程和主窗口共享启动时限。
+        var startup = Automation.Load(_projectRoot).StartSeconds;
+        var deadline = DateTime.UtcNow.AddSeconds(startup);
+        using var proc = await WaitProcessAsync("YuanShen", TimeSpan.FromSeconds(startup), ct);
         if (proc is null)
-            throw new InvalidOperationException("启动后 120 秒内未检测到 YuanShen 进程");
+            throw new InvalidOperationException($"启动后 {startup} 秒内未检测到 YuanShen 进程");
 
-        // 等窗口句柄非零（180s）
-        var deadline = DateTime.UtcNow.AddSeconds(180);
+        // 等待主窗口。
         while (DateTime.UtcNow < deadline)
         {
             ct.ThrowIfCancellationRequested();
@@ -911,7 +946,7 @@ public sealed class Orchestrator
             }
             await Task.Delay(2000, ct);
         }
-        throw new InvalidOperationException("启动后 180 秒内窗口句柄仍为 0");
+        throw new InvalidOperationException($"启动后 {startup} 秒内窗口句柄仍为 0");
     }
 
     private async Task<Process?> WaitProcessAsync(string name, TimeSpan timeout, CancellationToken ct)
@@ -932,19 +967,31 @@ public sealed class Orchestrator
     }
 
     /// <summary>优雅退出游戏（CloseMainWindow → Alt+F4 兜底），绝不用 Kill。</summary>
-    private async Task<bool> GracefulExitAsync(IProgress<LogEvent> progress, CancellationToken ct)
+    private static bool AllGamesOwned()
+    {
+        var games=Process.GetProcessesByName("YuanShen");
+        try { return games.Length==1 && OwnedProcesses.Matches(games[0]); }
+        finally { foreach(var game in games) game.Dispose(); }
+    }
+
+    private async Task<bool> GracefulExitAsync(IProgress<LogEvent> progress, CancellationToken ct,bool emergency=false)
     {
         var procs = Process.GetProcessesByName("YuanShen");
+        if(!emergency && procs.Any(p=>!OwnedProcesses.Matches(p)))
+        {
+            foreach(var p in procs)p.Dispose();
+            return false;
+        }
         if (procs.Length == 0)
         {
             Emit(progress, "OK", "游戏已不在运行，退出来源未确认", null);
             return true;
         }
 
-        // 1) CloseMainWindow
         foreach (var p in procs)
         {
-            try { p.CloseMainWindow(); } catch { /* 忽略 */ }
+            try { if(emergency || OwnedProcesses.Matches(p)) p.CloseMainWindow(); }
+            catch(Exception) { }
             finally { p.Dispose(); }
         }
         if (await WaitGoneAsync("YuanShen", TimeSpan.FromSeconds(30), ct))
@@ -953,6 +1000,7 @@ public sealed class Orchestrator
             return true;
         }
 
+        if(!emergency && !AllGamesOwned()) return false;
         // 2) 切前台 + Alt+F4（SendInput 需要前台）
         Emit(progress, "WARN", "CloseMainWindow 未退出，改用 Alt+F4 兜底", null);
         try
@@ -970,6 +1018,7 @@ public sealed class Orchestrator
         // 改为 NativeInput（SendInput P/Invoke）直发 Alt+F4，行为等价、core 零 UI 框架依赖。
         try
         {
+            if (!OwnedProcesses.ForegroundIsGame(emergency)) return false;
             if (!NativeInput.SendAltF4())
                 Emit(progress, "WARN", "SendAltF4 未完整送达（SendInput 返回失败），继续等待游戏退出", null);
         }
@@ -1017,15 +1066,8 @@ public sealed class Orchestrator
     private async Task<LiveUidProbe.Evaluation> VerifyInWorldIdentityAsync(
         string targetUid,
         LiveUidProbe.Baseline baseline,
-        bool bgiAlreadyRunning,
-        IProgress<LogEvent> progress,
-        CancellationToken ct,
-        string accountId)
+        LoginSignals signals, DateTime deadline, CancellationToken ct)
     {
-        // BGI 已在运行时缩短首次核验窗口（最多 5s）以防错号消耗树脂；普通路径最多 10s。
-        // 一旦命中独立确认（UidInfo.txt / 目标 USD 变更）或显式不符，立刻返回（0s 额外等待）。
-        var maxWaitSec = bgiAlreadyRunning ? 5 : 10;
-        var deadline = DateTime.UtcNow.AddSeconds(maxWaitSec);
         LiveUidProbe.Evaluation lastEval;
 
         while (true)
@@ -1050,7 +1092,7 @@ public sealed class Orchestrator
                 return lastEval;
             }
 
-            if (DateTime.UtcNow >= deadline || !IsProcessRunning("YuanShen"))
+            if (signals.Expired() || DateTime.UtcNow >= deadline || !IsProcessRunning("YuanShen"))
             {
                 return lastEval;
             }
@@ -1068,10 +1110,10 @@ public sealed class Orchestrator
         CancellationToken ct,
         string accountId)
     {
-        // 普通 BGI 路径：BGI 自身还会持续运行数分钟，无需 60~90s 盲等；已独立确认仅缓冲 8s，否则最多等 15s。
+        // 通过身份核验后继续观察延迟出现的过期提示。
         // 仅切号续期（skipBetterGi=true）：紧接着立即退出并续期，保留 25s 可取消稳定窗口。
-        var minSec = skipBetterGi ? 25 : 8;
-        var maxSec = skipBetterGi ? 25 : (independentVerified ? 8 : 15);
+        var minSec = skipBetterGi ? 25 : 15;
+        var maxSec = minSec;
         Emit(progress, "INFO",
             skipBetterGi
                 ? $"等待 {maxSec} 秒让凭证/数据落盘稳定（可取消）"
@@ -1089,7 +1131,6 @@ public sealed class Orchestrator
                 break;
             }
 
-            if (!independentVerified)
             {
                 var eval = LiveUidProbe.ProbeOnce(baseline, targetUid);
                 if (eval.Verdict == LiveUidProbe.Verdict.Mismatch)
@@ -1097,7 +1138,7 @@ public sealed class Orchestrator
                     throw new LiveIdentityMismatchException(
                         $"等待稳定期间检测到实时 UID 不符：{eval.Detail}", eval.ObservedUid);
                 }
-                if (eval.Verdict == LiveUidProbe.Verdict.IndependentVerified)
+                if (!independentVerified && eval.Verdict == LiveUidProbe.Verdict.IndependentVerified)
                 {
                     independentVerified = true;
                     Emit(progress, "OK", $"等待稳定期间独立确认实时身份：{eval.Detail}", accountId);
@@ -1129,7 +1170,7 @@ public sealed class Orchestrator
         Emit(progress, "WARN", $"{reason}：立即请求关闭 BetterGI（{procs.Length} 个进程）", null);
         foreach (var p in procs)
         {
-            try { p.CloseMainWindow(); } catch { /* 忽略 */ }
+            try { if(OwnedProcesses.Matches(p)) p.CloseMainWindow(); } catch { /* 忽略 */ }
             finally { p.Dispose(); }
         }
 
@@ -1145,7 +1186,7 @@ public sealed class Orchestrator
             try
             {
                 Emit(progress, "WARN", $"{reason}：BetterGI 10 秒未退出，强制终止 PID={p.Id}", null);
-                p.Kill(entireProcessTree: true);
+                OwnedProcesses.TryStopOwned(p,owned=>owned.Kill(false));
             }
             catch (Exception ex)
             {
@@ -1162,120 +1203,14 @@ public sealed class Orchestrator
     // ── BetterGI 一条龙（第 6 步） ───────────────────────────────────
 
     /// <summary>
-    /// 登录引擎失败时的兜底：拉起 BetterGI（startOneDragon），等它把游戏带进世界。
-    /// 判定「已进入世界」：BGI 日志出现任何任务开始执行的行（「开始执行」/「任务启动」，
-    /// BGI 只有在能操作游戏时才会开始执行），或我们自己的画面识别返回 InWorld。
-    /// 最多等 4 分钟；超时返回 false。成功后不停止 BGI，由第 6 步 RunBetterGiAsync 接续。
-    /// 日志用增量游标读取，基准为启动前的文件字节长度（含当天日志原本不存在的情形）。
-    /// </summary>
-    // 说明：async 方法不允许 out 参数（CS1988），故改为元组返回 (成功, 日志起始偏移, 本轮是否启动了 BGI)，
-    // 由调用方解构出偏移与启动标记，语义与 out 一致。
-    private async Task<(bool Success, DateTime LogStartDate, long LogStartOffset, bool StartedByThisCall)> WaitForInWorldViaBetterGiAsync(
-        AppConfig cfg, AccountConfig acct, IProgress<LogEvent> progress, CancellationToken ct)
-    {
-        var logStartDate = DateTime.Today;
-        long logStartOffset = -1;
-        var (root, oneDragon) = ResolveBetterGi(acct, cfg);
-        var exe = Path.Combine(root ?? "", "BetterGI.exe");
-        if (string.IsNullOrWhiteSpace(root) || !File.Exists(exe))
-        {
-            Emit(progress, "WARN", $"无法由 BetterGI 接管：BetterGI.exe 不存在：{exe}", null);
-            return (false, logStartDate, logStartOffset, false);
-        }
-
-        var t0 = DateTime.Now;
-        logStartDate = t0.Date;
-        var logDir = Path.Combine(root, "log");
-        var logPath = BgiLogPath(logDir, logStartDate);
-        var startOffset = File.Exists(logPath) ? new FileInfo(logPath).Length : 0L;
-        logStartOffset = startOffset;
-        var cursor = new LogCursor { CurrentDate = logStartDate, ByteOffset = startOffset };
-
-        // rumi 2026-12-10 第 7 项：启动前的单实例判断——BetterGI 是单实例应用，
-        // 原本就有 BetterGI 在跑时 Start-Process 只会触发既有实例执行「一条龙」，
-        // 那是用户自己的 BGI，接管失败也绝不擅关；只有「本轮实际尝试启动且启动前
-        // 没有任何 BetterGI 进程」才算本函数启动的实例（StartedByThisCall），失败收尾才清理。
-        var bgiWasRunningBefore = IsProcessRunning("BetterGI");
-        bool StartedByThisCall(bool startAttempted) =>
-            BgiTakeoverCleanup.ShouldCleanupAfterFailedTakeover(startAttempted, bgiWasRunningBefore);
-
-        Emit(progress, "STEP", $"启动 BetterGI「{oneDragon}」接管登录", null);
-        try
-        {
-            await Task.Run(() =>
-            {
-                var script =
-                    "Start-Process -FilePath '" + EscapePsString(exe) + "'" +
-                    " -ArgumentList @('startOneDragon', '" + EscapePsString(oneDragon ?? "") + "')" +
-                    " -WorkingDirectory '" + EscapePsString(root ?? "") + "'" +
-                    " | Out-Null; 'started'";
-                _ps.Invoke<string>(script, ct);
-            }, ct);
-        }
-        catch (OperationCanceledException)
-        {
-            // 取消优先（第 5 项语义不变）：取消一律抛给上层取消路径收尾（它已有 BGI/游戏清理），
-            // 绝不按「接管失败」返回再走失败清理，避免取消路径重复清理。
-            throw;
-        }
-        catch (Exception ex)
-        {
-            Emit(progress, "WARN", $"启动 BetterGI 异常：{ex.Message}", null);
-            return (false, logStartDate, logStartOffset, StartedByThisCall(startAttempted: true));
-        }
-
-        // 启动已实际尝试（无论 Start-Process 是否真的拉起进程）：失败收尾按本判定清理。
-        var startedByThisCall = StartedByThisCall(startAttempted: true);
-
-        var deadline = DateTime.Now.AddMinutes(4);
-        var lastProgressMinute = 0;
-        while (DateTime.Now < deadline)
-        {
-            ct.ThrowIfCancellationRequested();
-
-            if (!IsProcessRunning("YuanShen"))
-            {
-                Emit(progress, "WARN", "接管期间游戏进程已消失", null);
-                return (false, logStartDate, logStartOffset, startedByThisCall);
-            }
-
-            // 判据 1/2：BGI 已开始执行任何任务（说明它已能操作游戏 = 已进入世界）
-            // 用增量游标读取启动后的新增日志（支持跨零点衔接次日日志）。
-            ReadBgiLogIncrement(logDir, cursor, nextPath =>
-                Emit(progress, "INFO", $"BetterGI 接管日志已跨日衔接：{nextPath}", null));
-            if (cursor.AnyTaskStarted)
-                return (true, logStartDate, logStartOffset, startedByThisCall);
-
-            // 判据 3：用自己的引擎再识别一次画面
-            string? stage;
-            try { stage = await Task.Run(() => _ps.Invoke<string>("Get-GenshinLoginStage", ct), ct); }
-            catch (OperationCanceledException) { throw; }
-            catch { stage = "Error"; }
-            if (stage == "InWorld") return (true, logStartDate, logStartOffset, startedByThisCall);
-
-            var minutes = (int)(DateTime.Now - t0).TotalMinutes;
-            if (minutes > lastProgressMinute)
-            {
-                lastProgressMinute = minutes;
-                Emit(progress, "INFO", $"等待 BetterGI 接管登录… 已 {minutes} 分钟（画面={stage}）", null);
-            }
-            await Task.Delay(3000, ct);
-        }
-        Emit(progress, "WARN", "BetterGI 接管登录超时（4 分钟）", null);
-        return (false, logStartDate, logStartOffset, startedByThisCall);
-    }
-
-    /// <summary>
-    /// 跑 BetterGI「一条龙」并等到结束。返回 BgiResult。
-    /// 完成判定：日志出现「一条龙和配置组任务结束」、游戏进程消失、或 BGI 进程消失，
-    /// 任一成立即完成；其中「游戏消失但未见结束行且 BGI 仍在」会再等 60 秒做半完成防护。
+    /// 仅在身份核验后启动一条龙。
     /// </summary>
     private async Task<BgiResult> RunBetterGiAsync(
         AppConfig cfg, AccountConfig acct, IProgress<LogEvent> progress, CancellationToken ct,
-        bool alreadyRunning = false, long logStartOffset = -1, DateTime? logStartDate = null,
+        Automation limits, string verifiedUid,
         int? timeoutMinutesOverride = null,
         LiveUidProbe.Baseline? liveUidBaseline = null,
-        bool liveIndependentVerified = true)
+        bool liveIndependentVerified = true, LoginSignals? signals = null)
     {
         var (root, oneDragon) = ResolveBetterGi(acct, cfg);
 
@@ -1301,16 +1236,18 @@ public sealed class Orchestrator
         // 2) 记录启动时刻 + 当前日志字节偏移（增量读取基准，跨零点自动衔接次日日志）
         var t0 = DateTime.Now;
         var logDir = Path.Combine(root, "log");
-        var startDate = alreadyRunning && logStartDate.HasValue ? logStartDate.Value.Date : t0.Date;
+        var startDate = t0.Date;
         var logPath = BgiLogPath(logDir, startDate);
-        var startOffset = alreadyRunning && logStartOffset >= 0
-            ? logStartOffset
-            : (File.Exists(logPath) ? new FileInfo(logPath).Length : 0L);
+        var startOffset = File.Exists(logPath) ? new FileInfo(logPath).Length : 0L;
         Emit(progress, "INFO", $"BetterGI 日志文件：{logPath}，起始偏移 {startOffset} 字节", null);
-        var cursor = new LogCursor { CurrentDate = startDate, ByteOffset = startOffset };
+        var cursor = new LogCursor { CurrentDate = startDate, ByteOffset = startOffset, Since=t0 };
+        if(startOffset>0) cursor.Anchor=ReadAnchor(logPath,startOffset);
 
-        // 3) 启动（alreadyRunning=true 表示接管登录时 BGI 已启动一条龙，单实例下不再二次触发）
-        if (!alreadyRunning)
+        if (!liveIndependentVerified || liveUidBaseline == null || signals?.Expired() == true)
+            throw new TimeoutException("未确认登录状态，禁止启动 BetterGI");
+        var finalCheck = LiveUidProbe.ProbeOnce(liveUidBaseline,verifiedUid);
+        if (finalCheck.Verdict != LiveUidProbe.Verdict.IndependentVerified)
+            throw new LiveIdentityMismatchException("启动前身份复核失败，禁止执行日常", finalCheck.ObservedUid);
         {
             Emit(progress, "STEP", $"启动 BetterGI 一条龙「{oneDragon}」", null);
             try
@@ -1321,8 +1258,11 @@ public sealed class Orchestrator
                         "Start-Process -FilePath '" + EscapePsString(exe) + "'" +
                         " -ArgumentList @('startOneDragon', '" + EscapePsString(oneDragon) + "')" +
                         " -WorkingDirectory '" + EscapePsString(root) + "'" +
-                        " | Out-Null; 'started'";
-                    _ps.Invoke<string>(script, ct);
+                        " -PassThru | ForEach-Object { \"$($_.Id):$($_.StartTime.ToUniversalTime().Ticks)\" }";
+                    var launch=_ps.Invoke<string>(script,ct).Split(':');
+                    using var child=Process.GetProcessById(int.Parse(launch[0]));
+                    if(!OwnedProcesses.Remember(child,exe,long.Parse(launch[1])))
+                        throw new InvalidOperationException("无法确认 BetterGI 归属，已停止自动执行，请手动检查进程");
                 }, ct);
             }
             catch (OperationCanceledException)
@@ -1331,22 +1271,21 @@ public sealed class Orchestrator
             }
             catch (Exception ex)
             {
-                return new BgiResult { Started = false, Failure = $"启动异常：{ex.Message}" };
+                return new BgiResult { Started = false, LaunchUnconfirmed=true, Failure = $"启动异常：{ex.Message}" };
             }
         }
-        else
-        {
-            Emit(progress, "INFO", "BetterGI 已在运行（接管登录时启动），直接等待其结束", null);
-        }
-
-        // 4) 轮询等待（每 2 秒，按传入/配置的单号超时 1~360 分钟控制上限）
         var timeoutMinutes = ResolveBgiTimeoutMinutes(acct, timeoutMinutesOverride);
         Emit(progress, "INFO", $"BetterGI 超时上限：{timeoutMinutes} 分钟", null);
         var deadline = t0.AddMinutes(timeoutMinutes);
-        var bgiEverSeen = alreadyRunning;
+        var monitor = new BgiWatch();
         var sawFinishedLine = false;
         var lastProgressMinute = 0;
         string? lastSubtask = null;
+        var clock = Stopwatch.StartNew();
+
+        int generation=0;
+        int inspected = 0;
+        
 
         while (DateTime.Now < deadline)
         {
@@ -1354,42 +1293,35 @@ public sealed class Orchestrator
 
             var gameRunning = IsProcessRunning("YuanShen");
             var bgiRunning = IsProcessRunning("BetterGI");
-            if (bgiRunning) bgiEverSeen = true;
 
-            // 进世界时若尚未观测到独立实时 UID 落盘，在 BGI 运行期间持续零锁复核；
+
+            // 持续复核运行期身份。
             // 一旦检测到延迟落盘的串号信号，立即急停 BGI 并中止本账号。
-            if (liveUidBaseline is not null && !liveIndependentVerified && gameRunning)
+            if (gameRunning)
             {
-                var liveCheck = LiveUidProbe.ProbeOnce(liveUidBaseline, acct.Uid);
+                var liveCheck = LiveUidProbe.ProbeOnce(liveUidBaseline, verifiedUid);
                 if (liveCheck.Verdict == LiveUidProbe.Verdict.Mismatch)
                 {
                     Emit(progress, "FAIL", $"BetterGI 运行期检测到实时 UID 串号：{liveCheck.Detail}，立即中止 BetterGI", acct.Id);
                     await AbortBetterGiImmediatelyAsync(progress, "运行期防串号急停");
                     throw new LiveIdentityMismatchException($"BetterGI 运行期 UID 不符：{liveCheck.Detail}", liveCheck.ObservedUid);
                 }
-                if (liveCheck.Verdict == LiveUidProbe.Verdict.IndependentVerified)
-                {
-                    liveIndependentVerified = true;
-                    Emit(progress, "OK", $"BetterGI 运行期实时身份复核通过：{liveCheck.Detail}", acct.Id);
-                }
             }
 
-            // a) BGI 启动失败检测：启动 90 秒内从未出现过
             var elapsedSec = (DateTime.Now - t0).TotalSeconds;
-            if (!bgiEverSeen && elapsedSec > 90)
-            {
-                return new BgiResult
-                {
-                    Started = false,
-                    Failure = "启动后 90 秒内未检测到 BetterGI 进程",
-                    Minutes = Math.Round(elapsedSec / 60.0, 1),
-                };
-            }
-
-            // b/c) 增量读取本次启动后新增的日志行（跨 00:00 时自动衔接读取次日日志文件）
             ReadBgiLogIncrement(logDir, cursor, nextPath =>
                 Emit(progress, "INFO", $"BetterGI 日志已跨日衔接：{nextPath}", null));
+            if(generation!=cursor.Generation){
+                generation=cursor.Generation;
+                inspected=0; lastSubtask=null;
+            }
             sawFinishedLine = cursor.FinishedSeen;
+            if (signals?.Expired() == true) throw new TimeoutException(LoginHolds.Guidance);
+            var added=cursor.NewLines.Skip(inspected);
+            inspected=cursor.NewLines.Count;
+            var failure = monitor.Poll(clock.Elapsed,generation,gameRunning,bgiRunning,sawFinishedLine,cursor.AnyTaskStarted,added,
+                TimeSpan.FromSeconds(limits.BgiSeconds),TimeSpan.FromMinutes(limits.GenshinIdle));
+            if (failure != null) throw new TimeoutException(failure);
             var subtask = cursor.CurrentSubtask;
             if (subtask is not null && subtask != lastSubtask)
             {
@@ -1397,7 +1329,7 @@ public sealed class Orchestrator
                 Emit(progress, "BGI", subtask, acct.Id);
             }
 
-            var finished = sawFinishedLine || !gameRunning || !bgiRunning;
+            var finished = sawFinishedLine;
 
             // 取消优先于完成判定（2026-12-10 第 5 项）：急停先发取消信号再清进程。
             // ct 已取消时绝不能把「游戏/BGI 进程消失」当完成返回，否则上层会误判成功
@@ -1417,36 +1349,7 @@ public sealed class Orchestrator
             if (finished)
             {
                 // 半完成防护：游戏消失但未见结束行且 BGI 仍在 → 再等最多 60 秒
-                if (!gameRunning && !sawFinishedLine && bgiRunning)
-                {
-                    Emit(progress, "WARN", "游戏已退出但未见一条龙结束行，再等最多 60 秒看 BGI 是否退出…", null);
-                    var guardDeadline = DateTime.Now.AddSeconds(60);
-                    while (DateTime.Now < guardDeadline)
-                    {
-                        ct.ThrowIfCancellationRequested();
-                        ReadBgiLogIncrement(logDir, cursor, nextPath =>
-                            Emit(progress, "INFO", $"BetterGI 日志已跨日衔接：{nextPath}", null));
-                        sawFinishedLine = cursor.FinishedSeen;
-                        var gSub = cursor.CurrentSubtask;
-                        if (gSub is not null && gSub != lastSubtask)
-                        {
-                            lastSubtask = gSub;
-                            Emit(progress, "BGI", gSub, acct.Id);
-                        }
-                        if (!IsProcessRunning("BetterGI") || sawFinishedLine)
-                            break;
-                        await Task.Delay(2000, ct);
-                    }
-                    if (!sawFinishedLine)
-                    {
-                        Emit(progress, "WARN",
-                            "游戏退出但未见一条龙结束行（可能是收工动作或异常），按完成处理", null);
-                    }
-                }
-
-                // 收尾一刻再复核一次取消：守候期内/守候后取消同样不得按完成返回（取消优先）
                 ct.ThrowIfCancellationRequested();
-
                 return new BgiResult
                 {
                     Started = true,
@@ -1524,7 +1427,7 @@ public sealed class Orchestrator
         Emit(progress, "WARN", "BetterGI 仍在运行，尝试 CloseMainWindow 触发正常退出", null);
         foreach (var p in Process.GetProcessesByName("BetterGI"))
         {
-            try { p.CloseMainWindow(); } catch { /* 忽略 */ }
+            try { if(OwnedProcesses.Matches(p)) p.CloseMainWindow(); } catch { /* 忽略 */ }
             finally { p.Dispose(); }
         }
         if (await WaitGoneAsync("BetterGI", TimeSpan.FromSeconds(30), ct))
@@ -1537,11 +1440,16 @@ public sealed class Orchestrator
     }
 
     /// <summary>BGI 日志增量读取游标：记住上次读到的字节偏移，只读新增部分。</summary>
-    private sealed class LogCursor
+    internal sealed class LogCursor
     {
         public DateTime CurrentDate;
         public long ByteOffset;
         public long LineNo;
+        public DateTime Since;
+        public byte[]? Anchor;
+        public int Generation;
+        public long RebuiltThrough;
+        public bool Rebuilt;
         public bool FinishedSeen;       // 已见「一条龙和配置组任务结束」
         public string? CurrentSubtask;   // 最近一条子任务行
         public bool AnyTaskStarted;      // 已见「开始执行」或「任务启动」
@@ -1569,7 +1477,7 @@ public sealed class Orchestrator
     /// 增量读取 BGI 日志，并在跨过 00:00 且次日日志文件出现时平滑衔接次日文件。
     /// 切换前先补读旧日文件尾行，切换后仅归零字节偏移与行号，保留 NewLines 与各累计标志。
     /// </summary>
-    private static void ReadBgiLogIncrement(string logDir, LogCursor cur, Action<string>? onRollover = null)
+    internal static void ReadBgiLogIncrement(string logDir, LogCursor cur, Action<string>? onRollover = null)
     {
         var currentPath = BgiLogPath(logDir, cur.CurrentDate);
         if (File.Exists(currentPath))
@@ -1594,6 +1502,8 @@ public sealed class Orchestrator
 
             cur.CurrentDate = nextDate;
             cur.ByteOffset = 0;
+            cur.Anchor=null;
+            cur.Rebuilt=false;
             cur.LineNo = 0;
             currentPath = nextPath;
             onRollover?.Invoke(nextPath);
@@ -1601,16 +1511,34 @@ public sealed class Orchestrator
         }
     }
 
-    private static void ReadLogIncrement(string path, LogCursor cur)
+    private static byte[] ReadAnchor(string path,long offset)
+    {
+        using var file=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+        var buf=new byte[(int)Math.Min(64,offset)];
+        file.Position=offset-buf.Length;
+        file.ReadExactly(buf);
+        return buf;
+    }
+
+    internal static void ReadLogIncrement(string path, LogCursor cur)
     {
         try
         {
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             var len = fs.Length;
-            if (len < cur.ByteOffset)
+            if (len < cur.ByteOffset || (cur.ByteOffset>0 && cur.Anchor!=null &&
+                !ReadAnchor(path,cur.ByteOffset).SequenceEqual(cur.Anchor)))
             {
-                // 日志被截断/轮转：归零重读（累计标志 sticky 保留）
+                // 同日截断或重写，清除上一代日志证据，正常跨日保留进度
                 cur.ByteOffset = 0;
+                cur.Anchor=null;
+                cur.Generation++;
+                cur.CurrentSubtask=null;
+                cur.NewLines.Clear();
+                cur.RebuiltThrough=len;
+                cur.Rebuilt=true;
+                cur.FinishedSeen=false;
+                cur.AnyTaskStarted=false;
                 cur.LineNo = 0;
             }
             if (len == cur.ByteOffset)
@@ -1662,11 +1590,12 @@ public sealed class Orchestrator
                     line = line.Substring(0, line.Length - 1); // 兼容 \r\n
                 }
                 cur.LineNo++; // 空行也推进行号
+                if(!BgiWatch.FreshLine(line,cur.Since,cur.Rebuilt,cur.CurrentDate,
+                    cur.Rebuilt && cur.ByteOffset>=cur.RebuiltThrough)) continue;
                 cur.NewLines.Add(line); // 供每日奖励判定（只收本次运行的增量行）
-                if (line.Contains("一条龙和配置组任务结束", StringComparison.Ordinal))
+                if (cur.AnyTaskStarted && line.Contains("一条龙和配置组任务结束", StringComparison.Ordinal))
                     cur.FinishedSeen = true;
-                if (line.Contains("开始执行", StringComparison.Ordinal) ||
-                    line.Contains("任务启动", StringComparison.Ordinal))
+                if (BgiWatch.StartLine(line))
                     cur.AnyTaskStarted = true;
                 // 只关注消息行：命中关键子串即可，取最近一条
                 if (line.Contains("→ \"", StringComparison.Ordinal) ||
@@ -1679,6 +1608,7 @@ public sealed class Orchestrator
                 }
             }
             cur.ByteOffset += completeLength;
+            cur.Anchor=ReadAnchor(path,cur.ByteOffset);
         }
         catch
         {

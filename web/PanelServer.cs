@@ -70,7 +70,7 @@ public sealed class PanelServer:IAsyncDisposable
             if(v!=null && (v.Major>0 || v.Minor>0))
                 return v.Build>=0 ? $"V{v.Major}.{v.Minor}.{v.Build}" : $"V{v.Major}.{v.Minor}";
         }
-        return "V3.3.6";
+        return "V3.4.0";
     }
     static readonly string Html=Asset("panel.html").Replace("{{version}}",System.Net.WebUtility.HtmlEncode(ResolveVersion())), Sha=Asset("sha256.min.js"), License=Asset("LICENSE.txt");
     public PanelServer(WebConfig config,Func<WebCommand,CancellationToken,Task<Reply>> handle,bool loopback=false,WebTls? certificate=null)

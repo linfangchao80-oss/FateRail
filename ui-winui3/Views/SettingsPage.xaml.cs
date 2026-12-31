@@ -192,9 +192,7 @@ public sealed partial class SettingsPage : Page
                 return;
             }
 
-            var settings = AppSettingsService.Load(App.ProjectRoot);
-            settings.GenshinLaunchArgs = raw;
-            AppSettingsService.Save(App.ProjectRoot, settings);
+            AppSettingsService.UpdateStrict(App.ProjectRoot, s => s.GenshinLaunchArgs = raw);
 
             _savedLaunchArgs = raw;
             _loadingLaunchArgs = true;

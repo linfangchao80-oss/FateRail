@@ -1,4 +1,7 @@
 using System;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using GenshinMulti.App.Services;
 using Microsoft.UI.Xaml;
@@ -24,6 +27,9 @@ public sealed partial class QqBotPage : Page
     private AppSettings _settings = new();
     private bool _loading;
     private bool _busy;
+    private string _loadedSettingsRev = "";
+    private string? _loadedDraft;
+    private bool _staleFromWeb;
 
     public QqBotPage()
     {
@@ -87,6 +93,9 @@ public sealed partial class QqBotPage : Page
         ApplyCategoriesToUi(q.Categories);
         QqCategorySaveFeedback.Visibility = Visibility.Collapsed;
         _loading = false;
+        _loadedSettingsRev = ConfigRevision.ComputeSettings(_settings);
+        _loadedDraft = CurrentDraft();
+        _staleFromWeb = false;
         UpdateQqStatus();
         UpdateCategoryControlsState();
 
@@ -97,7 +106,80 @@ public sealed partial class QqBotPage : Page
             : "安全存储状态：无密钥文件（未保存过，或已被清除）。";
 
         if (err is not null)
+        {
             App.Log.Report(new LogEvent("WARN", "QQ 机器人页加载：" + err));
+            ShowQqResult(false, "配置读取异常（已暂用默认值，禁止保存覆写）", err);
+        }
+    }
+
+    private string CurrentDraft()
+    {
+        var secret = (QqSecretBox.Password ?? "").Trim();
+        var secretHash = secret.Length == 0
+            ? ""
+            : Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(secret)));
+        return JsonSerializer.Serialize(new
+        {
+            Enabled = QqEnabledToggle.IsOn,
+            ShowAccountNotes = QqShowAccountNotes.IsChecked == true,
+            AppId = QqAppIdBox.Text?.Trim() ?? "",
+            SecretLen = secret.Length,
+            SecretHash = secretHash,
+            GroupOpenId = QqGroupOpenIdBox.Text?.Trim() ?? "",
+            BaseUrl = SelectedBaseUrl(),
+            Categories = ReadCategoriesFromUi(),
+        });
+    }
+
+    internal void RefreshFromDiskIfIdle()
+    {
+        if (_busy || _loading) return;
+        if (_loadedDraft == null || _loadedDraft == CurrentDraft())
+        {
+            LoadSettingsIntoUi();
+            return;
+        }
+
+        const string message = "网页或其他位置已更新设置，请核对后刷新再保存";
+        try
+        {
+            var diskRes = AppSettingsService.LoadForRead(App.ProjectRoot);
+            if (diskRes.Status is ConfigLoadStatus.Corrupted or ConfigLoadStatus.Locked or ConfigLoadStatus.Error ||
+                !string.Equals(ConfigRevision.ComputeSettings(diskRes.Value), _loadedSettingsRev, StringComparison.Ordinal) ||
+                _staleFromWeb)
+            {
+                _staleFromWeb = true;
+                ShowCategoryFeedback(message, "DangerBrush");
+                ShowQqResult(false, "设置已在外部更新", message);
+            }
+        }
+        catch (Exception)
+        {
+            _staleFromWeb = true;
+            ShowCategoryFeedback(message, "DangerBrush");
+            ShowQqResult(false, "设置已在外部更新", message);
+        }
+    }
+
+    internal void WebNoticesSaved()
+    {
+        if (_busy || _loading)
+        {
+            _staleFromWeb = true;
+            return;
+        }
+
+        if (_loadedDraft == null || _loadedDraft == CurrentDraft())
+        {
+            LoadSettingsIntoUi();
+            ShowCategoryFeedback("已同步网页保存的通知设置", "SuccessBrush");
+            return;
+        }
+
+        _staleFromWeb = true;
+        const string message = "网页已更新通知设置。此处保留了未保存的编辑，请核对后刷新再保存。";
+        ShowCategoryFeedback(message, "DangerBrush");
+        ShowQqResult(false, "通知设置冲突", message);
     }
 
     // ── 状态胶囊 / 即时校验 ────────────────────────────────────────────
@@ -274,38 +356,50 @@ public sealed partial class QqBotPage : Page
         SetQqBusy(true);
         try
         {
-            var settings = AppSettingsService.Load(App.ProjectRoot);
-            settings.QqNotify.Enabled = QqEnabledToggle.IsOn;
-            settings.QqNotify.Categories = ReadCategoriesFromUi();
-            await Task.Run(() => AppSettingsService.Save(App.ProjectRoot, settings));
+            var expectedRev = _loadedSettingsRev;
+            var enabled = QqEnabledToggle.IsOn;
+            var cats = ReadCategoriesFromUi();
+            AppSettings? saved = null;
+            var newRev = await Task.Run(() => ConfigStore.UpdateSettingsChecked(App.ProjectRoot, expectedRev, s =>
+            {
+                s.QqNotify.Enabled = enabled;
+                s.QqNotify.Categories = cats;
+                saved = s.Clone();
+            }));
 
-            _settings.QqNotify.Enabled = settings.QqNotify.Enabled;
-            _settings.QqNotify.Categories = settings.QqNotify.Categories.Clone();
-
-            var count = settings.QqNotify.Categories.EnabledCount();
+            var count = saved!.QqNotify.Categories.EnabledCount();
             App.Log.Report(new LogEvent("STEP",
-                $"QQ 通知分类开关已保存：总开关={(settings.QqNotify.Enabled ? "开" : "关")}，已启用 {count}/{QqNotifyCategorySettings.TotalCount} 个分类"));
+                $"QQ 通知分类开关已保存：总开关={(saved.QqNotify.Enabled ? "开" : "关")}，已启用 {count}/{QqNotifyCategorySettings.TotalCount} 个分类"));
 
             await UiDispatch.RunAsync(DispatcherQueue, () =>
             {
+                _settings = saved!;
+                _loadedSettingsRev = newRev;
+                _staleFromWeb = false;
                 UpdateQqStatus();
                 UpdateCategoryControlsState();
+                _loadedDraft = CurrentDraft();
                 ShowCategoryFeedback(
-                    settings.QqNotify.Enabled
+                    saved.QqNotify.Enabled
                         ? $"分类开关已保存（已启用 {count}/{QqNotifyCategorySettings.TotalCount}）"
                         : "已保存（当前总开关为关闭状态）",
                     "SuccessBrush");
             });
         }
+        catch (ConfigConflictException ex)
+        {
+            UiDispatch.TryPost(DispatcherQueue, "QQ 分类开关保存", () =>
+                ShowCategoryFeedback(ex.Message, "DangerBrush"));
+        }
         catch (Exception ex)
         {
             App.CrashLog("QQ 分类开关保存", ex);
-            await UiDispatch.RunAsync(DispatcherQueue, () =>
+            UiDispatch.TryPost(DispatcherQueue, "QQ 分类开关保存", () =>
                 ShowCategoryFeedback("保存失败：" + ex.Message, "DangerBrush"));
         }
         finally
         {
-            await UiDispatch.RunAsync(DispatcherQueue, () => SetQqBusy(false));
+            UiDispatch.TryPost(DispatcherQueue, "QQ 分类开关保存", () => SetQqBusy(false));
         }
     }
 
@@ -454,9 +548,15 @@ public sealed partial class QqBotPage : Page
         SetQqBusy(true);
         try
         {
-            var settings = AppSettingsService.Load(App.ProjectRoot); // 重新 Load，避免覆盖其它段
+            var expectedRev = _loadedSettingsRev;
             var q = BuildQqFromUi();
-            settings.QqNotify = q;
+            // 严格读取并核对版本；损坏、被占用或外部更新时，禁止先迁移或删除安全存储密钥。
+            await Task.Run(() =>
+            {
+                var latest = AppSettingsService.LoadStrict(App.ProjectRoot);
+                if (!string.Equals(ConfigRevision.ComputeSettings(latest), expectedRev, StringComparison.Ordinal))
+                    throw new ConfigConflictException("桌面设置已在其他位置（如网页端）更新，请刷新后再保存。");
+            });
 
             // 阶段D：Secret 绝不写明文进 app-settings.json——
             // 有值 → DPAPI 加密写入 out\secrets（MigrateFromPlaintext 含「写入→回读校验」，
@@ -465,7 +565,7 @@ public sealed partial class QqBotPage : Page
             var secretLen = q.ClientSecret?.Trim().Length ?? 0;
             if (!string.IsNullOrWhiteSpace(q.ClientSecret))
             {
-                var (migOk, migErr) = await Task.Run(() => SecretStore.MigrateFromPlaintext(App.ProjectRoot, settings.QqNotify));
+                var (migOk, migErr) = await Task.Run(() => SecretStore.MigrateFromPlaintext(App.ProjectRoot, q));
                 if (!migOk)
                 {
                     // 绝不丢数据：明文保留在内存/输入框，本次不写任何盘（含 json），可重试
@@ -481,9 +581,12 @@ public sealed partial class QqBotPage : Page
                 await Task.Run(() => SecretStore.DeleteQqSecret(App.ProjectRoot)); // 用户清空 Secret：删安全存储文件
             }
 
-            await Task.Run(() => AppSettingsService.Save(App.ProjectRoot, settings));
-            _settings = settings;
-            await UiDispatch.RunAsync(DispatcherQueue, UpdateQqStatus);
+            AppSettings? saved = null;
+            var newRev = await Task.Run(() => ConfigStore.UpdateSettingsChecked(App.ProjectRoot, expectedRev, s =>
+            {
+                s.QqNotify = q;
+                saved = s.Clone();
+            }));
 
             // 迁移后 q.ClientSecret 已清空：校验走「安全存储补全后」的副本，避免误报「缺少 ClientSecret」
             var (ok, error) = SecretStore.Resolve(App.ProjectRoot, q).Validate();
@@ -494,6 +597,12 @@ public sealed partial class QqBotPage : Page
 
             await UiDispatch.RunAsync(DispatcherQueue, () =>
             {
+                _settings = saved!;
+                _loadedSettingsRev = newRev;
+                _staleFromWeb = false;
+                UpdateQqStatus();
+                UpdateCategoryControlsState();
+                _loadedDraft = CurrentDraft();
                 QqSecretStoreText.Text = SecretStore.HasQqSecret(App.ProjectRoot)
                     ? "安全存储状态：有密钥（out\\secrets\\qq-clientsecret.bin，DPAPI 当前用户加密）。"
                     : "安全存储状态：无密钥文件（Secret 输入框为空，已删除安全存储）。";
@@ -503,20 +612,27 @@ public sealed partial class QqBotPage : Page
                     null, "Secret 已用 DPAPI(当前用户) 加密存入 out\\secrets\\qq-clientsecret.bin；app-settings.json 与日志均不含明文。");
             });
         }
+        catch (ConfigConflictException ex)
+        {
+            UiDispatch.TryPost(DispatcherQueue, "QQ 配置保存", () =>
+                ShowQqResult(false, "保存冲突（未覆盖）", ex.Message,
+                    "请重新切换到本页或重新打开全局设置以刷新最新配置，核对后再保存。"));
+        }
         catch (Exception ex)
         {
             App.CrashLog("QQ 配置保存", ex);
-            await UiDispatch.RunAsync(DispatcherQueue, () =>
+            UiDispatch.TryPost(DispatcherQueue, "QQ 配置保存", () =>
                 ShowQqResult(false, "保存失败", ex.Message, SettingsUiHelpers.Troubleshoot(null, ex.Message)));
         }
         finally
         {
-            await UiDispatch.RunAsync(DispatcherQueue, () => SetQqBusy(false));
+            UiDispatch.TryPost(DispatcherQueue, "QQ 配置保存", () => SetQqBusy(false));
         }
     }
 
     private async void QqClearButton_Click(object sender, RoutedEventArgs e)
     {
+        var expectedRev = _loadedSettingsRev;
         // 阶段D：二次确认——清除会同时删除安全存储里的密钥文件，不可撤销。
         // ContentDialog 必须设 XamlRoot 且在 UI 线程；默认按钮=取消（防误触）。
         var root = XamlRoot ?? (App.ActiveWindow?.Content as FrameworkElement)?.XamlRoot;
@@ -539,6 +655,7 @@ public sealed partial class QqBotPage : Page
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close, // 默认按钮=取消
         };
+        App.ApplyDialogTheme(dlg);
         var answer = await dlg.ShowAsync();
         if (answer != ContentDialogResult.Primary)
         {
@@ -549,12 +666,20 @@ public sealed partial class QqBotPage : Page
         SetQqBusy(true);
         try
         {
-            var settings = AppSettingsService.Load(App.ProjectRoot);
-            settings.QqNotify = new QqNotifySettings(); // 全部清空（Enabled=false）
-
+            // 严格读取并核对版本；损坏、被占用或外部更新时，禁止删除安全存储密钥。
+            await Task.Run(() =>
+            {
+                var latest = AppSettingsService.LoadStrict(App.ProjectRoot);
+                if (!string.Equals(ConfigRevision.ComputeSettings(latest), expectedRev, StringComparison.Ordinal))
+                    throw new ConfigConflictException("桌面设置已在其他位置（如网页端）更新，请刷新后再清除。");
+            });
             await Task.Run(() => SecretStore.DeleteQqSecret(App.ProjectRoot)); // 删安全存储密钥文件（幂等）
-            await Task.Run(() => AppSettingsService.Save(App.ProjectRoot, settings));
-            _settings = settings;
+            AppSettings? saved = null;
+            var newRev = await Task.Run(() => ConfigStore.UpdateSettingsChecked(App.ProjectRoot, expectedRev, s =>
+            {
+                s.QqNotify = new QqNotifySettings();
+                saved = s.Clone();
+            })); // 全部清空（Enabled=false）
 
             await UiDispatch.RunAsync(DispatcherQueue, () =>
             {
@@ -568,8 +693,12 @@ public sealed partial class QqBotPage : Page
                 ApplyCategoriesToUi(new QqNotifyCategorySettings());
                 QqCategorySaveFeedback.Visibility = Visibility.Collapsed;
                 _loading = false;
+                _settings = saved!;
+                _loadedSettingsRev = newRev;
+                _staleFromWeb = false;
                 UpdateQqStatus();
                 UpdateCategoryControlsState();
+                _loadedDraft = CurrentDraft();
                 QqSecretStoreText.Text = "安全存储状态：无密钥文件（已删除）。";
             });
 
@@ -577,15 +706,20 @@ public sealed partial class QqBotPage : Page
             await UiDispatch.RunAsync(DispatcherQueue, () =>
                 ShowQqResult(true, "配置已清除", "QqNotify 段已清空并写入 app-settings.json，安全存储中的密钥文件已删除。"));
         }
+        catch (ConfigConflictException ex)
+        {
+            UiDispatch.TryPost(DispatcherQueue, "QQ 配置清除", () =>
+                ShowQqResult(false, "清除冲突（未覆盖）", ex.Message, "请刷新页面核对最新设置后再决定是否清除。"));
+        }
         catch (Exception ex)
         {
             App.CrashLog("QQ 配置清除", ex);
-            await UiDispatch.RunAsync(DispatcherQueue, () =>
+            UiDispatch.TryPost(DispatcherQueue, "QQ 配置清除", () =>
                 ShowQqResult(false, "清除失败", ex.Message, SettingsUiHelpers.Troubleshoot(null, ex.Message)));
         }
         finally
         {
-            await UiDispatch.RunAsync(DispatcherQueue, () => SetQqBusy(false));
+            UiDispatch.TryPost(DispatcherQueue, "QQ 配置清除", () => SetQqBusy(false));
         }
     }
 

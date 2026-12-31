@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace StarRailHandoff.App;
@@ -41,49 +42,101 @@ public sealed partial class RailPanel
             try { _picks = JsonSerializer.Deserialize<HashSet<string>>(File.ReadAllText(PickPath)) ?? new(); }
             catch { _picks = new(); AppendLog("[批跑] 勾选记录读取失败，请重新勾选。"); }
         }
-        if (rows.Count > 0) _picks ??= rows.Select(r => r.Uid).ToHashSet();
+        if (rows.Count > 0) _picks ??= rows.Where(r => r.Enabled).Select(r => r.Uid).ToHashSet();
         _updatingPicks = true;
+        _suppressAccountEvents = true;
         try
         {
-            AccountsList.ItemsSource = rows;
             foreach (var row in rows)
-                if (_picks?.Contains(row.Uid) == true) AccountsList.SelectedItems.Add(row);
+            {
+                row.IsPicked = row.Enabled && _picks?.Contains(row.Uid) == true;
+                row.CanPick = !_runAllActive && row.Enabled;
+                row.CanRun = !_running && !_runAllActive;
+                row.CanManage = !_running && !_runAllActive && !scheduleOnly && !_managing;
+            }
+            AccountsList.ItemsSource = rows;
+            var currentUid = UidBox.Text?.Trim();
+            var matched = string.IsNullOrEmpty(currentUid) ? null : rows.FirstOrDefault(r => r.Uid == currentUid);
+            AccountsList.SelectedItem = matched;
         }
-        finally { _updatingPicks = false; }
+        finally
+        {
+            _suppressAccountEvents = false;
+            _updatingPicks = false;
+        }
         UpdateBatchControls();
     }
 
     private AccountRow[] ChosenRows() =>
-        _accounts.Where(a => _picks?.Contains(a.Uid) == true).ToArray();
+        _accounts.Where(a => a.Enabled && _picks?.Contains(a.Uid) == true).ToArray();
 
-    private void PickAll_Click(object sender, RoutedEventArgs e) => AccountsList.SelectAll();
-    private void PickNone_Click(object sender, RoutedEventArgs e) => AccountsList.SelectedItems.Clear();
+    private void PickAll_Click(object sender, RoutedEventArgs e) => SetAllPicked(true);
+    private void PickNone_Click(object sender, RoutedEventArgs e) => SetAllPicked(false);
 
-    private void BatchSelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void SetAllPicked(bool picked)
     {
-        if (scheduleOnly || _updatingPicks || _runAllActive || AccountsList == null) return;
-        _picks = AccountsList.SelectedItems.OfType<AccountRow>().Select(a => a.Uid).ToHashSet();
+        if (scheduleOnly || _updatingPicks || _runAllActive) return;
+        _updatingPicks = true;
+        try
+        {
+            foreach (var row in _accounts) row.IsPicked = picked && row.Enabled;
+        }
+        finally { _updatingPicks = false; }
+        CommitPicksFromRows();
+    }
+
+    private void RowPickCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (scheduleOnly || _updatingPicks || _runAllActive) return;
+        if (sender is CheckBox box && box.DataContext is AccountRow row)
+        {
+            if (!row.Enabled)
+            {
+                row.IsPicked = false;
+                return;
+            }
+            row.IsPicked = box.IsChecked == true;
+            CommitPicksFromRows();
+        }
+    }
+
+    private void SavePicksQuietly()
+    {
         try
         {
             Directory.CreateDirectory(RunAllUiDir);
             var temp = PickPath + "." + Environment.ProcessId + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(_picks));
+            File.WriteAllText(temp, JsonSerializer.Serialize(_picks ?? new HashSet<string>()));
             File.Move(temp, PickPath, true);
         }
         catch (Exception ex) { AppendLog("[批跑] 勾选仅本次有效：" + ex.Message); }
+    }
+
+    private void CommitPicksFromRows()
+    {
+        _picks = _accounts.Where(a => a.Enabled && a.IsPicked).Select(a => a.Uid).ToHashSet();
+        SavePicksQuietly();
         RefreshBatchTasks();
     }
 
     private void UpdateBatchControls()
     {
+        var enabledCount = _accounts.Count(a => a.Enabled);
         var n = ChosenRows().Length;
-        PickCount.Text = $"已选 {n} / {_accounts.Count} 个账号";
-        AccountsList.IsEnabled = !_runAllActive;
-        PickAll.IsEnabled = !_runAllActive && n < _accounts.Count;
+        PickCount.Text = enabledCount == _accounts.Count
+            ? $"已选 {n} / {_accounts.Count} 个账号"
+            : $"已选 {n} / {enabledCount} 个启用账号";
+        foreach (var row in _accounts)
+        {
+            row.CanPick = !_runAllActive && row.Enabled;
+            row.CanRun = !_running && !_runAllActive;
+            row.CanManage = !_running && !_runAllActive && !scheduleOnly && !_managing;
+        }
+        PickAll.IsEnabled = !_runAllActive && enabledCount > 0 && n < enabledCount;
         PickNone.IsEnabled = !_runAllActive && n > 0;
         RunAllTaskBox.IsEnabled = !_runAllActive && !_syncing && n > 0 && _runAllTaskIds.Count > 0;
         RunAllButton.IsEnabled = RunAllTaskBox.IsEnabled && !_running && GetRunAllTaskId() != null;
-        RunAllButton.Content = _runAllActive ? "批量运行中…" : n == 0 ? "请在账号清单中勾选账号" :
+        RunAllButton.Content = _runAllActive ? "批量运行中…" : n == 0 ? "请先勾选批跑账号" :
             _syncing ? "正在同步任务…" : GetRunAllTaskId() == null ? "请先选择批量任务" :
             $"运行 {n} 个账号 · {RunAllTaskBox.SelectedItem}";
     }
@@ -136,11 +189,20 @@ public sealed partial class RailPanel
     /// </summary>
     internal Task BatchNotification { get; private set; } = Task.CompletedTask;
     internal string? QueueId { get; private set; }
-    internal bool BatchActive => _runAllActive;
+    internal bool BatchActive
+    {
+        get { lock (_batchExitLock) return _runAllActive; }
+    }
     internal string QueueProblem {get;private set;}="";
     internal bool QueueComplete { get; private set; }
     internal int QueueFailed { get; private set; }
     internal string QueueSummary { get; private set; } = "";
+    internal bool MatchesCandidate(string uid,string name) => _accounts.Any(a=>a.Uid==uid && a.Snapshot==name);
+    internal bool QueueVerified {get;private set;}
+    private string? _verifySnapshot;
+    internal bool QueueLoginExpired { get; private set; }
+    internal string? AssistantStep => _runAllLogState.CurrentAccount is { HandoffStarted: true, HandoffExit: null } a
+        ? a.Milestone ?? "交棒开始" : null;
     internal string WebStage
     {
         get
@@ -181,13 +243,19 @@ public sealed partial class RailPanel
     private int queueMinutes;
     private string _queueLoginSource = "gui";
     private string? _runAllStopFile;
+    private readonly object _batchExitLock = new();
+    private TaskCompletionSource<bool>? _batchExitTcs;
+    private bool _standaloneStopSent;
     private readonly HashSet<string> _recordedLoginUids = new(StringComparer.Ordinal);
     private readonly HashSet<string> _recordedDoneUids = new(StringComparer.Ordinal);
-    internal async Task StartQueueAsync(string uid,int minutes,string loginSource="gui")
+    internal async Task StartQueueAsync(string uid,int minutes,string loginSource="gui",string? verifySnapshot=null)
     {
         QueueId = Guid.NewGuid().ToString("N");
         QueueComplete = false;QueueProblem="";
         QueueFailed = 0;
+        QueueLoginExpired = false;
+        QueueVerified = false;
+        _verifySnapshot = verifySnapshot;
         LastQueueLoginAt = null;
         _queueLoginSource = string.IsNullOrWhiteSpace(loginSource) ? "gui" : loginSource;
         queueMinutes=minutes; SingleUid=uid; LastDetail=""; expected = new[]{uid};
@@ -218,6 +286,20 @@ public sealed partial class RailPanel
             return;
         }
         var selected = ChosenRows().Where(a=>QueueId==null || a.Uid==SingleUid).ToArray();
+        if (QueueId == null)
+        {
+            var holds = GenshinMulti.LoginHolds.Load(GenshinMulti.App.App.ProjectRoot);
+            var before = selected.Length;
+            selected = selected.Where(a => holds.GetValueOrDefault("R:" + a.Uid) is not { RestoredAt: null }).ToArray();
+            if (before != selected.Length) AppendLog($"[批跑] 跳过 {before-selected.Length} 个待重新登录账号");
+            if (before > 0 && selected.Length == 0)
+            {
+                var heldHint = "所选账号均处于掉线暂停状态，请到「双游总览 → 掉线账号」重新采集并验证。";
+                RunAllProgressText.Text = heldHint;
+                AppendLog("[批跑] 未启动：" + heldHint);
+                return;
+            }
+        }
         var uids = selected.Select(a => a.Uid).ToArray();
         if (uids.Length == 0 || uids.Distinct().Count() != uids.Length ||
             uids.Any(uid => !Regex.IsMatch(uid, @"\A[0-9]+\z")))
@@ -243,6 +325,8 @@ public sealed partial class RailPanel
                 AppendLog("[批跑][WARN] 已勾选「跳过间隔」（调试总开关）：账号间随机等待、同账号登录间隔与「今天已跑过」限制本次均不生效");
             else if (forceToday)
                 AppendLog("[批跑][INFO] 已勾选「重跑今天」：忽略「今天已跑过」限制，仍遵守同账号登录间隔与账号间随机等待");
+            if (filter.SkippedDisabled.Count > 0)
+                AppendLog("[批跑] 跳过已禁用的账号：" + string.Join("、", filter.SkippedDisabled));
             if (filter.SkippedToday.Count > 0)
                 AppendLog("[批跑] 跳过今天已跑过的账号：" + string.Join("、", filter.SkippedToday));
             if (filter.SkippedInterval.Count > 0)
@@ -250,11 +334,13 @@ public sealed partial class RailPanel
 
             if (filter.RunnableUids.Count == 0)
             {
-                var hint = filter.SkippedInterval.Count > 0 && filter.SkippedToday.Count == 0
-                    ? "所选账号均在登录间隔冷却中；如需临时调试跳过，请勾选「跳过间隔」。"
-                    : filter.SkippedToday.Count > 0 && filter.SkippedInterval.Count == 0
-                        ? "所选账号今天均已跑过；如需重跑，请勾选「重跑今天」或「跳过间隔」。"
-                        : "所选账号均因「今天已跑过」或「登录间隔不足」被跳过；可按需勾选「重跑今天」或「跳过间隔」。";
+                var hint = filter.SkippedDisabled.Count > 0 && filter.SkippedToday.Count == 0 && filter.SkippedInterval.Count == 0
+                    ? "所选账号均已禁用，请先启用账号后再运行。"
+                    : filter.SkippedInterval.Count > 0 && filter.SkippedToday.Count == 0
+                        ? "所选账号均在登录间隔冷却中；如需临时调试跳过，请勾选「跳过间隔」。"
+                        : filter.SkippedToday.Count > 0 && filter.SkippedInterval.Count == 0
+                            ? "所选账号今天均已跑过；如需重跑，请勾选「重跑今天」或「跳过间隔」。"
+                            : "所选账号均因「已禁用」「今天已跑过」或「登录间隔不足」被跳过。";
                 RunAllProgressText.Text = hint;
                 AppendLog("[批跑] 未启动：" + hint);
                 return;
@@ -279,8 +365,9 @@ public sealed partial class RailPanel
         Directory.CreateDirectory(RunAllUiDir);
         if (QueueId == null)
             manualStopFile = Path.Combine(RunAllUiDir, $"manual-{Guid.NewGuid():N}.stop");
-        _runAllStopFile = manualStopFile;
+        lock (_batchExitLock) _runAllStopFile = manualStopFile;
         _recordedLoginUids.Clear();
+        _lastWatchAccount = null;
         _recordedDoneUids.Clear();
 
         var unavailable = selected.Where(a => a.M7aBinding == "无效" ||
@@ -289,7 +376,7 @@ public sealed partial class RailPanel
         var args = BuildRunAllLaunchArguments(
             Path.Combine(_root, "core", "Run-AllAccounts.ps1"), taskId, uids, QueueId==null?timeoutMinutes:queueMinutes,
             RunAllLauncherLogPath, QueueId == null && RunAllKeepGameBox.IsChecked == true, RunAllNoFinalRenewalBox.IsChecked == true, QueueId, unavailable,
-            ResolveStarRailGameExe(), gapMin, gapMax, manualStopFile);
+            ResolveStarRailGameExe(), gapMin, gapMax, manualStopFile, QueueId==null ? null : _verifySnapshot);
         var startedAtUtc = DateTime.UtcNow;
         try
         {
@@ -302,12 +389,31 @@ public sealed partial class RailPanel
                 WorkingDirectory = _root,
             };
             BusyRing.IsActive=true;
-            _runAllActive=true;
+            lock (_batchExitLock)
+            {
+                _runAllActive = true;
+                _batchExitTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _standaloneStopSent = false;
+            }
             SetButtonsBusy(runningHandoff:false);
             Process? started=null;
             try { started=await Task.Run(()=>Process.Start(psi)); }
-            finally {
-                if(started==null){_runAllActive=false;BusyRing.IsActive=false;SetButtonsBusy(runningHandoff:false);}
+            finally
+            {
+                if (started == null)
+                {
+                    TaskCompletionSource<bool>? failedTcs;
+                    lock (_batchExitLock)
+                    {
+                        _runAllActive = false;
+                        failedTcs = _batchExitTcs;
+                        _batchExitTcs = null;
+                        _standaloneStopSent = false;
+                    }
+                    failedTcs?.TrySetResult(true);
+                    BusyRing.IsActive = false;
+                    SetButtonsBusy(runningHandoff: false);
+                }
             }
             using var proc = started;
             if (proc is null)
@@ -328,7 +434,11 @@ public sealed partial class RailPanel
             _runAllLogOffset = 0;
             _runAllLogRemainder = Array.Empty<byte>();
             WriteRunAllState(finished: false);
-            _runAllActive = true;
+            lock (_batchExitLock)
+            {
+                _runAllActive = true;
+                _batchExitTcs ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
             BusyRing.IsActive = true;
             SetButtonsBusy(runningHandoff: false);
             RunAllProgressText.Text = $"正在启动 · 0 / {accountCount}";
@@ -340,6 +450,113 @@ public sealed partial class RailPanel
         catch (Exception ex)
         {
             AppendLog("[批跑] 启动失败：" + ex.Message);
+            if (_runAllActive && (_runAllTimer == null || !_runAllTimer.IsRunning))
+            {
+                TaskCompletionSource<bool>? failedTcs;
+                lock (_batchExitLock)
+                {
+                    _runAllActive = false;
+                    failedTcs = _batchExitTcs;
+                    _batchExitTcs = null;
+                    _standaloneStopSent = false;
+                }
+                failedTcs?.TrySetResult(true);
+                BusyRing.IsActive = false;
+                SetButtonsBusy(runningHandoff: false);
+            }
+        }
+    }
+
+    internal Task WaitForBatchExitAsync()
+    {
+        lock (_batchExitLock)
+        {
+            if (!_runAllActive) return Task.CompletedTask;
+            return _batchExitTcs?.Task ?? Task.CompletedTask;
+        }
+    }
+
+    internal async Task RequestStandaloneSafeStopOnceAsync()
+    {
+        string? stopFile;
+        string? queueId;
+        lock (_batchExitLock)
+        {
+            if (_standaloneStopSent) return;
+            _standaloneStopSent = true;
+            stopFile = _runAllStopFile;
+            queueId = QueueId;
+        }
+
+        var stopFileWritten = false;
+        if (queueId == null && !string.IsNullOrWhiteSpace(stopFile))
+        {
+            try
+            {
+                var parent = Path.GetDirectoryName(stopFile);
+                if (!string.IsNullOrWhiteSpace(parent))
+                    Directory.CreateDirectory(parent);
+                File.WriteAllText(stopFile, "stop");
+                stopFileWritten = true;
+            }
+            catch (Exception ex)
+            {
+                SafeAppendLog("[停止][WARN] 写入独立批跑停止信号失败：" + ex.Message);
+            }
+        }
+
+        try
+        {
+            if (DispatcherQueue is not null && !DispatcherQueue.HasThreadAccess)
+            {
+                var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (UiDispatch.Post(DispatcherQueue, () => _ = RunStopCurrentOnUiAsync(skipManualStopWrite: true, manualStopAlreadyWritten: stopFileWritten, done)))
+                    await done.Task;
+                else
+                    GenshinMulti.App.App.ReportEvent(new GenshinMulti.LogEvent("WARN", "[停止][WARN] UI 调度器不可用，已跳过发送独立批跑停止指令"));
+            }
+            else
+            {
+                await RunStopCurrentOnUiAsync(skipManualStopWrite: true, manualStopAlreadyWritten: stopFileWritten);
+            }
+        }
+        catch (Exception ex)
+        {
+            SafeAppendLog("[停止][WARN] 发送独立批跑停止指令异常：" + ex.Message);
+        }
+    }
+
+    private async Task RunStopCurrentOnUiAsync(bool skipManualStopWrite, bool manualStopAlreadyWritten, TaskCompletionSource<bool>? done = null)
+    {
+        try
+        {
+            await StopRunAllCurrentAsync(skipManualStopWrite, manualStopAlreadyWritten);
+            done?.TrySetResult(true);
+        }
+        catch (Exception ex)
+        {
+            SafeAppendLog("[停止][WARN] 发送独立批跑停止指令异常：" + ex.Message);
+            done?.TrySetResult(false);
+        }
+    }
+
+    private void SafeAppendLog(string message)
+    {
+        try
+        {
+            if (DispatcherQueue is not null && !DispatcherQueue.HasThreadAccess)
+            {
+                GenshinMulti.App.App.ReportEvent(new GenshinMulti.LogEvent("WARN", message));
+                UiDispatch.Post(DispatcherQueue, () => AppendLog(message));
+            }
+            else
+            {
+                AppendLog(message);
+            }
+        }
+        catch
+        {
+            try { GenshinMulti.App.App.ReportEvent(new GenshinMulti.LogEvent("WARN", message)); } catch { }
         }
     }
 
@@ -350,7 +567,7 @@ public sealed partial class RailPanel
     /// </summary>
     private static string BuildRunAllLaunchArguments(string scriptPath, string taskId, string[] uids,
         double timeoutMinutes, string launcherLog, bool keepGameRunning, bool noFinalRenewal, string? queueId, string[] unavailable,
-        string? gameExe = null, int gapMinutesMin = 0, int gapMinutesMax = 0, string? stopFile = null)
+        string? gameExe = null, int gapMinutesMin = 0, int gapMinutesMax = 0, string? stopFile = null, string? verifySnapshot = null)
     {
         static string Q(string value) => QuotePsSingle(value);
         var sb = new System.Text.StringBuilder();
@@ -361,7 +578,13 @@ public sealed partial class RailPanel
         sb.Append(" -TimeoutMinutes ").Append(timeoutMinutes.ToString(CultureInfo.InvariantCulture));
         if (!string.IsNullOrWhiteSpace(gameExe)) sb.Append(" -GameExe ").Append(Q(gameExe.Trim()));
         if (unavailable.Length > 0) sb.Append(" -Unavailable ").Append(Q(string.Join(",", unavailable)));
-        if (queueId != null) sb.Append(" -QueueId ").Append(Q(queueId));
+        if (queueId != null && verifySnapshot != null) sb.Append(" -VerifySnapshot ").Append(Q(verifySnapshot));
+        if (queueId != null)
+        {
+            using var host = System.Diagnostics.Process.GetCurrentProcess();
+            sb.Append(" -QueueId ").Append(Q(queueId)).Append(" -HostStamp ")
+                .Append(Q($"{host.Id}:{host.StartTime.ToUniversalTime().Ticks}"));
+        }
         // 防双重等待：QueueId 存在时绝不传递脚本内 Gap 参数
         if (queueId == null && gapMinutesMax > 0)
         {

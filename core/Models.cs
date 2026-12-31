@@ -202,6 +202,9 @@ public sealed class AccountStatus : INotifyPropertyChanged
 /// <summary>一个账号跑完一轮的结果报告。</summary>
 public sealed class RunReport
 {
+    public bool LoginExpired { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool ExpiryAlertSubmitted { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore] public bool? FirstExpiry { get; set; }
     [System.Text.Json.Serialization.JsonIgnore] public DateTimeOffset? LoggedInAt {get;set;}
     public string? ExitDiagnostic {get;set;}
     public string AccountId { get; set; } = "";
@@ -243,6 +246,7 @@ public sealed class RunReport
 /// <summary>单账号一轮里第 6 步（BetterGI 一条龙）的执行结果。</summary>
 public sealed class BgiResult
 {
+    internal bool LaunchUnconfirmed {get;set;}
     public string CommissionInfo { get; set; } = "";
     /// <summary>是否成功启动（exe 存在且进程起来、oneDragon 名非空）。</summary>
     public bool Started { get; set; }

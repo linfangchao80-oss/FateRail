@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using GenshinMulti.App.Services;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -26,6 +27,8 @@ public sealed partial class MainWindow
     private IntPtr _geoHwnd;
     private SizeInt32 _geoLastLogged;
     private DateTime _geoLastLogTime = DateTime.MinValue;
+    private Windows.UI.ViewManagement.UISettings? _uiSettings;
+    private int _activeThemeMode;
 
     // ── 背景三级回退（SETUP-NOTES §5，本机 Win10 19045 落在 Acrylic 一级） ──
     // 2026-12-09 实测教训：DesktopAcrylicController.IsSupported()==True 不等于「真有质感」——
@@ -47,8 +50,53 @@ public sealed partial class MainWindow
             ClearFallbackBackground();
             return;
         }
-        // 兜底/退化：保留 XAML 渐变背景 + 圆角卡片（RootGrid.Background 不清空）
+        // 兜底/退化：关闭 SystemBackdrop 并显示活绑定的 ThemeResource 背景回退层
         SystemBackdrop = null;
+        WindowFallbackLayer.Visibility = Visibility.Visible;
+    }
+
+    private void InitThemeWatcher()
+    {
+        try { _activeThemeMode = Automation.Load(App.ProjectRoot).Theme; }
+        catch { _activeThemeMode = 0; }
+        try
+        {
+            _uiSettings = new Windows.UI.ViewManagement.UISettings();
+            _uiSettings.ColorValuesChanged += OnSystemColorValuesChanged;
+            this.Closed += (_, _) =>
+            {
+                if (_uiSettings is { } s)
+                {
+                    s.ColorValuesChanged -= OnSystemColorValuesChanged;
+                    _uiSettings = null;
+                }
+            };
+        }
+        catch (Exception ex)
+        {
+            App.CrashLog("主题监听初始化", ex);
+        }
+    }
+
+    private void OnSystemColorValuesChanged(Windows.UI.ViewManagement.UISettings sender, object args)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_activeThemeMode == 2)
+                ApplyThemeNow(2);
+        });
+    }
+
+    internal void ApplyThemeNow(int themeMode)
+    {
+        _activeThemeMode = themeMode;
+        App.SetPalette(themeMode);
+        RootGrid.RequestedTheme = App.Light ? ElementTheme.Light : ElementTheme.Dark;
+        ApplyBackdrop();
+        ApplyTitleBarButtonColors();
+        rail?.RefreshThemeVisuals();
+        if (RailHost.Visibility == Visibility.Visible && rail != null)
+            RefreshRailStatus(rail);
     }
 
     /// <summary>
@@ -105,7 +153,7 @@ public sealed partial class MainWindow
     private static extern int GetSystemMetrics(int nIndex);
 
     /// <summary>SystemBackdrop 生效时清掉 XAML 渐变，让 Mica/Acrylic 透出来。</summary>
-    private void ClearFallbackBackground() => RootGrid.Background = null;
+    private void ClearFallbackBackground() => WindowFallbackLayer.Visibility = Visibility.Collapsed;
 
     // ── 自定义标题栏 ────────────────────────────────────────────────────
     private void ApplyCustomTitleBar()
@@ -169,13 +217,24 @@ public sealed partial class MainWindow
     private void ApplyTitleBarButtonColors()
     {
         var bg = Microsoft.UI.Colors.Transparent;
-        var fg = App.Light?Microsoft.UI.Colors.Black:Windows.UI.Color.FromArgb(255, 230, 235, 245);
+        var fg = App.Light
+            ? Windows.UI.Color.FromArgb(255, 24, 34, 48)
+            : Windows.UI.Color.FromArgb(255, 230, 235, 245);
+        var inactiveFg = App.Light
+            ? Windows.UI.Color.FromArgb(160, 24, 34, 48)
+            : Windows.UI.Color.FromArgb(160, 230, 235, 245);
+        var hoverBg = App.Light
+            ? Windows.UI.Color.FromArgb(20, 0, 0, 0)
+            : Windows.UI.Color.FromArgb(28, 255, 255, 255);
+        var pressedBg = App.Light
+            ? Windows.UI.Color.FromArgb(36, 0, 0, 0)
+            : Windows.UI.Color.FromArgb(42, 255, 255, 255);
         TryTitleBar(() => AppWindow.TitleBar.ButtonBackgroundColor = bg);
         TryTitleBar(() => AppWindow.TitleBar.ButtonInactiveBackgroundColor = bg);
-        TryTitleBar(() => AppWindow.TitleBar.ButtonHoverBackgroundColor = bg);
-        TryTitleBar(() => AppWindow.TitleBar.ButtonPressedBackgroundColor = bg);
+        TryTitleBar(() => AppWindow.TitleBar.ButtonHoverBackgroundColor = hoverBg);
+        TryTitleBar(() => AppWindow.TitleBar.ButtonPressedBackgroundColor = pressedBg);
         TryTitleBar(() => AppWindow.TitleBar.ButtonForegroundColor = fg);
-        TryTitleBar(() => AppWindow.TitleBar.ButtonInactiveForegroundColor = fg);
+        TryTitleBar(() => AppWindow.TitleBar.ButtonInactiveForegroundColor = inactiveFg);
         TryTitleBar(() => AppWindow.TitleBar.ButtonHoverForegroundColor = fg);
         TryTitleBar(() => AppWindow.TitleBar.ButtonPressedForegroundColor = fg);
     }

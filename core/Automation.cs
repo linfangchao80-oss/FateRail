@@ -17,8 +17,68 @@ public sealed record ExtraSlot(string Time,int Mode)
 }
 public sealed class Automation
 {
+    private static readonly JsonSerializerOptions ReadOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+    private static readonly JsonSerializerOptions WriteOptions = new();
+
+    internal static void ValidateOrThrow(Automation a)
+    {
+        if (a is null || a.Retries is < 0 or > 3 || a.GenshinIdle is < 1 or > 360 || a.RailIdle is < 1 or > 360 || a.LoginSeconds is < 30 or > 900 || a.StartSeconds is < 30 or > 900 || a.BgiSeconds is < 30 or > 900 || a.Timeout is < 1 or > 360 || a.AccountTimeouts == null ||
+            a.AccountTimeouts.Values.Any(m => m is < 1 or > 360) || a.Retain is < 7 or > 365 ||
+            a.After is < 0 or > 3 || a.Theme is < 0 or > 2 || a.Order == null || a.Excluded == null || a.Slots == null ||
+            a.Slots.Any(x => x is null || x.Mode is < 0 or > 3 || !AppSettingsService.TryParseTime(x.Time, out _)))
+            throw new InvalidDataException("自动化设置无效");
+    }
+
+    public static ConfigLoadResult<Automation> LoadForRead(string root)
+    {
+        var path = Path.Combine(root, "automation.json");
+        try
+        {
+            var json = JsonFile.Read(path);
+            try
+            {
+                if (string.IsNullOrWhiteSpace(json))
+                    throw new InvalidDataException("自动化配置文件为空");
+                var loaded = JsonSerializer.Deserialize<Automation>(json, ReadOptions);
+                if (loaded is null)
+                    throw new InvalidDataException("自动化配置文件为空");
+                ValidateOrThrow(loaded);
+                return new(loaded, ConfigLoadStatus.Ok, null, path);
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidDataException)
+            {
+                var error = "自动化配置文件损坏或无效，已使用默认设置：" + ex.Message;
+                return new(new Automation(), ConfigLoadStatus.Corrupted, error, path);
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new(new Automation(), ConfigLoadStatus.Missing, null, path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            var error = "自动化配置文件被锁定或无法访问，已使用默认设置：" + ex.Message;
+            return new(new Automation(), ConfigLoadStatus.Locked, error, path);
+        }
+        catch (Exception ex)
+        {
+            var error = "读取自动化配置失败，已使用默认设置：" + ex.Message;
+            return new(new Automation(), ConfigLoadStatus.Error, error, path);
+        }
+    }
+
     public int Retries {get;set;}=1;
     public int Timeout {get;set;}=90;
+    public int GenshinIdle {get;set;}=10;
+    public int RailIdle {get;set;}=10;
+    public int LoginSeconds {get;set;}=180;
+    public int StartSeconds {get;set;}=120;
+    public int BgiSeconds {get;set;}=180;
     public int Retain {get;set;}=30;
     public int After {get;set;}
     public int Theme {get;set;}
@@ -45,22 +105,42 @@ public sealed class Automation
     public List<ExtraSlot> Slots {get;set;}=new();
     public static Automation Load(string root)
     {
-        var a=Read<Automation>(Path.Combine(root,"automation.json"));
-        if(a.Retries is <0 or >3 || a.Timeout is <1 or >360 || a.AccountTimeouts==null || a.AccountTimeouts.Values.Any(m=>m is <1 or >360) || a.Retain is <7 or >365 ||
-            a.After is <0 or >3 || a.Theme is <0 or >2 || a.Order==null || a.Excluded==null || a.Slots==null ||
-            a.Slots.Any(x=>x.Mode is <0 or >3 || !AppSettingsService.TryParseTime(x.Time,out _)))
-            throw new InvalidDataException("自动化设置无效");
+        var a = Read<Automation>(Path.Combine(root, "automation.json"));
+        ValidateOrThrow(a);
         return a;
     }
-    public static T Read<T>(string file) where T:new() => File.Exists(file)
-        ? JsonSerializer.Deserialize<T>(File.ReadAllText(file)) ?? throw new InvalidDataException(Path.GetFileName(file)) : new();
-    public static void Save<T>(string file,T data)
+    public static T Read<T>(string file) where T : new()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-        var tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try { File.WriteAllText(tmp,JsonSerializer.Serialize(data)); File.Move(tmp,file,true); }
-        finally { File.Delete(tmp); }
+        try
+        {
+            var json = JsonFile.Read(file);
+            return JsonSerializer.Deserialize<T>(json, ReadOptions) ?? throw new InvalidDataException(Path.GetFileName(file));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return new T();
+        }
     }
+    public static void Save<T>(string file, T data)
+        => JsonFile.Update(file, () => JsonFile.Write(file, data, WriteOptions));
+
+    public static Automation UpdateStrict(string root, Action<Automation> mutate)
+    {
+        ArgumentNullException.ThrowIfNull(mutate);
+        var path = Path.Combine(root, "automation.json");
+        Automation? result = null;
+        JsonFile.Update(path, () =>
+        {
+            var current = Load(root);
+            mutate(current);
+            ValidateOrThrow(current);
+            JsonFile.Write(path, current, WriteOptions);
+            result = current;
+        });
+        return result!;
+    }
+    public static Automation Update(string root, Action<Automation> mutate) => UpdateStrict(root, mutate);
+
     public IEnumerable<ScheduleSettings> Plans(ScheduleSettings s) =>
         Slots.Select(x=>x.Build(s)).Prepend(s).OrderBy(x=>x.WindowStart,StringComparer.Ordinal);
     public ScheduleSettings? Due(ScheduleSettings s,DayRun d,DateTime now,bool startup)
@@ -84,6 +164,7 @@ public sealed class Automation
             ("logs","*.log",false),
             ("out/history","*.json",false),
             ("out/qq-history","*.json",false),
+            ("out/qq-history","*.json.pending",false),
             ("StarRail/logs","*.log",false),
             ("StarRail/logs","enter-game-*.elev.exit",false),
             ("out/state","*.json",true),
@@ -262,7 +343,7 @@ public sealed class Outcome
     }
     public string Timeline()=>string.Join("\n",History.Select(v=>v.Text));
     public Outcome Copy()=>(Outcome)MemberwiseClone();
-    public bool Failed=>State is "失败" or "部分完成" or "超时";
+    public bool Failed=>State is LoginHolds.Status or "失败" or "部分完成" or "超时";
 }
 public sealed class DayRun
 {
@@ -282,6 +363,8 @@ public sealed class DayRun
     public List<WorkItem> Items {get;set;}=new();
     public bool Active {get;set;}
     public bool Manual {get;set;}
+    public bool Recovery {get;set;}
+    public List<string> VerificationKeys {get;set;}=new();
     public bool Force {get;set;}
     public bool SkipGap {get;set;}
     public bool Scheduled {get;set;}
@@ -291,11 +374,30 @@ public sealed class DayRun
     public static string FileName(string root,DateTime date)=>Path.Combine(root,"out","history",date.ToString("yyyyMMdd")+".json");
     public static DayRun Load(string root,DateTime date)
     {
-        var file=FileName(root,date);
-        if(File.Exists(file))return Automation.Read<DayRun>(file);
-        var recovered=Recover(root,date);
-        if(recovered.Rows.Count>0)Automation.Save(file,recovered);
-        return recovered;
+        var file = FileName(root, date);
+        try
+        {
+            var json = JsonFile.Read(file);
+            return JsonSerializer.Deserialize<DayRun>(json, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                ReadCommentHandling = JsonCommentHandling.Skip,
+                AllowTrailingCommas = true
+            }) ?? throw new InvalidDataException(Path.GetFileName(file));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            var recovered = Recover(root, date);
+            if (recovered.Rows.Count > 0)
+            {
+                JsonFile.Update(file, () =>
+                {
+                    if (!File.Exists(file))
+                        JsonFile.Write(file, recovered, new JsonSerializerOptions());
+                });
+            }
+            return recovered;
+        }
     }
 
     // 总览以 history 为准；若该文件意外丢失，用当天最新一批 out/runs 报告和 DailyRunner 完成状态恢复。
@@ -362,6 +464,12 @@ public sealed class DayRun
         return day;
     }
     public static int Budget(Automation a,bool repair,bool manual)=>repair || manual ? 1 : 1+a.Retries;
+    public bool VerificationSpent(string key,Outcome row,bool repair) =>
+        (Recovery || VerificationKeys?.Contains(key)==true) && (repair || row.Attempts>0);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool DesktopRecoveryOnly => Force || Recovery;
+
     public static bool Eligible(Outcome row,bool repair,int limit) =>
         !row.Blocked && (repair ? row.Failed && row.Repairs==0 : row.State is not ("成功" or "跳过") && row.Attempts<limit);
     public static void Begin(Outcome row,bool repair)
@@ -373,7 +481,7 @@ public sealed class DayRun
     {
         var rows=items.Select(x=>Rows.GetValueOrDefault(x.Key)??new()).ToList();
         int Count(string state)=>rows.Count(x=>x.State==state);
-        var counts=new[]{"成功","部分完成","失败","超时","跳过","中止"}.Select(k=>(k,n:Count(k))).ToList();
+        var counts=new[]{"成功","部分完成","失败","超时",LoginHolds.Status,"跳过","中止"}.Select(k=>(k,n:Count(k))).ToList();
         return $"共 {rows.Count} · "+string.Join(" · ",counts.Where(x=>x.n>0 || x.k is "成功" or "失败").Select(x=>$"{x.k} {x.n}"))+$" · 未完成 {rows.Count-counts.Sum(x=>x.n)}";
     }
 }

@@ -5,7 +5,7 @@
     xmlns:tray="using:H.NotifyIcon">
 
     <!-- WinUI3 的 Window 没有 Resources 属性（WMC0011），页面级资源放根 Grid.Resources -->
-    <Grid x:Name="RootGrid" Background="{ThemeResource AppWindowFallbackBrush}">
+    <Grid x:Name="RootGrid" Background="Transparent">
         <VisualStateManager.VisualStateGroups>
             <VisualStateGroup>
                 <!-- 宽窗口（默认）：左侧导航 196 -->
@@ -22,6 +22,8 @@
                     </VisualState.StateTriggers>
                     <VisualState.Setters>
                         <Setter Target="NavView.OpenPaneLength" Value="152" />
+                        <Setter Target="GlobalNav.OpenPaneLength" Value="152" />
+                        <Setter Target="CenterNav.OpenPaneLength" Value="152" />
                     </VisualState.Setters>
                 </VisualState>
             </VisualStateGroup>
@@ -43,6 +45,8 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
+
+        <Border x:Name="WindowFallbackLayer" Grid.RowSpan="4" IsHitTestVisible="False" Background="{ThemeResource AppWindowFallbackBrush}" />
 
         <!-- ===== 自定义标题栏（ExtendsContentIntoTitleBar 的落点） ===== -->
         <!-- 两列（*/Auto）：左区收窄时先省略号收缩，右侧胶囊随代码写入的 Padding
@@ -70,7 +74,7 @@
                            TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />
                 <Border Grid.Column="2" Style="{StaticResource VersionBadgeStyle}" VerticalAlignment="Center">
-                    <TextBlock x:Name="TxtTitleVersion" Text="V3.3.6 · 原神 &amp; 星铁"
+                    <TextBlock x:Name="TxtTitleVersion" Text="V3.4.0 · 原神 &amp; 星铁"
                                FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"
                                Foreground="{ThemeResource AppVersionBadgeTextBrush}" />
                 </Border>
@@ -211,32 +215,116 @@
             </NavigationView>
         </Grid>
 
-        <!-- ===== 全局设置区（统一 Fluent 2 顶栏与间距） ===== -->
-        <Grid x:Name="GlobalShell" Grid.Row="2" Visibility="Collapsed" RowDefinitions="Auto,*">
-            <Border Margin="24,8,24,4" Style="{StaticResource ToolbarCardStyle}" Padding="16,10">
-                <StackPanel Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-                    <TextBlock Text="全局设置" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
-                    <Border Width="1" Height="18" Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center" />
-                    <RadioButton GroupName="GlobalSections" x:Name="ScheduleTab" Content="定时与自启动" IsChecked="True"
-                                 Style="{StaticResource AppNavRadioStyle}" Click="GlobalTab_Click" />
-                    <RadioButton GroupName="GlobalSections" x:Name="BotTab" Content="QQ 机器人"
-                                 Style="{StaticResource AppNavRadioStyle}" Click="GlobalTab_Click" />
-                    <RadioButton GroupName="GlobalSections" x:Name="WebTab" Content="Web 控制"
-                                 Style="{StaticResource AppNavRadioStyle}" Click="GlobalTab_Click" />
-                    <RadioButton GroupName="GlobalSections" x:Name="VaultTab" Content="凭证库"
-                                 Style="{StaticResource AppNavRadioStyle}" Click="GlobalTab_Click" />
-                </StackPanel>
-            </Border>
-            <ScrollViewer x:Name="WebViewHost" Grid.Row="1" Visibility="Collapsed">
-                <StackPanel x:Name="WebBody" Padding="24,16,24,24" Spacing="16" MaxWidth="980" />
-            </ScrollViewer>
-            <Frame Grid.Row="1" x:Name="GlobalFrame" Background="Transparent" />
-            <Frame Grid.Row="1" x:Name="BotFrame" Visibility="Collapsed" Background="Transparent" />
+        <!-- ===== 全局设置区（与原神/星铁同构：左侧 NavigationView + 右侧贴左自适应内容区） ===== -->
+        <Grid x:Name="GlobalShell" Grid.Row="2" Visibility="Collapsed">
+            <NavigationView x:Name="GlobalNav"
+                            Background="Transparent"
+                            PaneDisplayMode="Left"
+                            IsBackButtonVisible="Collapsed"
+                            IsSettingsVisible="False"
+                            IsPaneToggleButtonVisible="False"
+                            OpenPaneLength="196"
+                            SelectionChanged="GlobalNav_SelectionChanged">
+                <NavigationView.PaneHeader>
+                    <StackPanel Padding="16,12,12,8" Spacing="2">
+                        <TextBlock Text="全局设置" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <TextBlock Text="双游共用配置" Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                </NavigationView.PaneHeader>
+                <NavigationView.MenuItems>
+                    <NavigationViewItem x:Name="GlobalScheduleItem" Content="定时与自启动" Tag="schedule" IsSelected="True">
+                        <NavigationViewItem.Icon>
+                            <FontIcon Glyph="&#xE823;" />
+                        </NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="GlobalBotItem" Content="QQ 机器人" Tag="bot">
+                        <NavigationViewItem.Icon>
+                            <FontIcon Glyph="&#xE8BD;" />
+                        </NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="GlobalWebItem" Content="Web 控制" Tag="web">
+                        <NavigationViewItem.Icon>
+                            <FontIcon Glyph="&#xE774;" />
+                        </NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="GlobalVaultItem" Content="凭证库" Tag="vault">
+                        <NavigationViewItem.Icon>
+                            <FontIcon Glyph="&#xE72E;" />
+                        </NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                </NavigationView.MenuItems>
+
+                <Grid Margin="4,8,16,16">
+                    <ScrollViewer x:Name="WebViewHost" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                        <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel x:Name="WebBody" Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch" />
+                        </Grid>
+                    </ScrollViewer>
+                    <Frame x:Name="GlobalFrame" Background="Transparent" />
+                    <Frame x:Name="BotFrame" Visibility="Collapsed" Background="Transparent" />
+                </Grid>
+            </NavigationView>
         </Grid>
 
-        <ScrollViewer Grid.Row="2" x:Name="Center" Visibility="Collapsed" Padding="24,12,24,24">
-            <StackPanel x:Name="CenterBody" Spacing="16" MaxWidth="1080" HorizontalAlignment="Stretch" />
-        </ScrollViewer>
+        <!-- ===== 双游总览区（与原神/星铁/全局设置同构：左侧 NavigationView + 右侧贴左自适应内容区） ===== -->
+        <Grid x:Name="CenterShell" Grid.Row="2" Visibility="Collapsed">
+            <NavigationView x:Name="CenterNav"
+                            Background="Transparent"
+                            PaneDisplayMode="Left"
+                            IsBackButtonVisible="Collapsed"
+                            IsSettingsVisible="False"
+                            IsPaneToggleButtonVisible="False"
+                            OpenPaneLength="196"
+                            SelectionChanged="CenterNav_SelectionChanged">
+                <NavigationView.PaneHeader>
+                    <StackPanel Padding="16,12,12,8" Spacing="2">
+                        <TextBlock Text="双游总览" FontSize="15" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <TextBlock Text="任务、配置与诊断" Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                </NavigationView.PaneHeader>
+                <NavigationView.MenuItems>
+                    <NavigationViewItem x:Name="CenterTodayItem" Content="今日任务" Tag="0" IsSelected="True">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE8FD;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="CenterCalendarItem" Content="日历" Tag="1">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE787;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="CenterOrderItem" Content="账号顺序" Tag="2">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE8CB;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="CenterPolicyItem" Content="自动化" Tag="3">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE9F5;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="CenterBackupItem" Content="配置备份" Tag="4">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE74E;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="CenterHealthItem" Content="健康检查" Tag="5">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D9;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                    <NavigationViewItem x:Name="CenterLoginHoldsItem" Content="掉线账号" Tag="6">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE7BA;" /></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                </NavigationView.MenuItems>
+
+                <Grid Margin="4,8,16,16">
+                    <ScrollViewer x:Name="CenterScroll" VerticalScrollBarVisibility="Auto">
+                        <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel x:Name="CenterBody" Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch" />
+                        </Grid>
+                    </ScrollViewer>
+                </Grid>
+            </NavigationView>
+        </Grid>
 
         <!-- 托盘图标（不参与布局；右键出 TrayMenu，双击 DoubleClickCommand 显示主窗口）。
              注意：IconSource 只能在代码里、托盘启用时才设置——H.NotifyIcon 会把图像转成

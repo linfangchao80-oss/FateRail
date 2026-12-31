@@ -38,6 +38,7 @@ public sealed partial class RailPanel
             var box=new StackPanel {Spacing=12,MinWidth=320,MaxWidth=410};
             box.Children.Add(pick);box.Children.Add(name);box.Children.Add(note);box.Children.Add(hint);box.Children.Add(warning);
             var dialog=new ContentDialog {Title="编辑账号",Content=box,XamlRoot=Shell.XamlRoot,PrimaryButtonText="保存",CloseButtonText="取消"};
+            GenshinMulti.App.App.ApplyDialogTheme(dialog);
             var list=_accounts.ToArray();
             AccountRow? selected=null;
             pick.SelectionChanged+=(_,_)=>{
@@ -99,7 +100,6 @@ public sealed partial class RailPanel
         AccountFeedback.Severity=severity;
         AccountFeedback.IsOpen=true;
         AppendLog("[账号管理] "+message);
-        AccountView.ChangeView(null,0,null,true);
     }
 
     internal Task PromptAfterExitAsync(string? target) => ManageRailAsync(Operation.Update,afterExit:true,target:target);
@@ -117,7 +117,7 @@ public sealed partial class RailPanel
             if(afterExit && _accounts.Count==0) return;
             if(update && selected==null && !afterExit)
             {
-                Notice("请先在「单账号任务」中选择要更新的账号。",InfoBarSeverity.Warning);
+                Notice("请先在左侧账号列表中点击选中要更新的账号。",InfoBarSeverity.Warning);
                 return;
             }
             var uid=new TextBox { Header="本人游戏 UID",MaxLength=20,Text=add?"":selected?.Uid??UidBox.Text.Trim(),IsReadOnly=update };
@@ -149,6 +149,7 @@ public sealed partial class RailPanel
             var dlg=new ContentDialog { XamlRoot=Shell.XamlRoot,Content=form,CloseButtonText="取消",
                 Title=afterExit?"更新星铁凭证？":add?"新增星铁账号":update?"更新星铁凭证":"捕获星铁凭证",
                 DefaultButton=ContentDialogButton.Close };
+            GenshinMulti.App.App.ApplyDialogTheme(dlg);
             void Explain()
             {
                 bool existing=source.SelectedIndex>0;
@@ -189,6 +190,8 @@ public sealed partial class RailPanel
             StopButton.IsEnabled=false;
             AccountView.IsHitTestVisible=false;
             var id=uid.Text.Trim();
+            var project=GenshinMulti.App.App.ProjectRoot;
+            var accountKey="R:"+id;
             var fileName=source.SelectedIndex>0 ? (string?)source.SelectedItem : null;
             var store=Path.Combine(_root,"out","srcreds");
             try
@@ -209,6 +212,11 @@ public sealed partial class RailPanel
                     var result=await InvokeLocalAsync("Capture-Account.ps1","-ExpectedUid",id,"-Name",key);
                     if(result.exit!=0 || !File.Exists(Path.Combine(store,fileName)))
                         throw new InvalidOperationException("未完成捕获。请核对最后登录的 UID、退出状态和目录写入权限，原登记未更改。");
+                    if(GenshinMulti.LoginHolds.Stage(project,accountKey,fileName,false))
+                    {
+                        try { GenshinMulti.LoginHolds.TrackRailCapture(project,id,fileName,false); }
+                        catch(Exception){AppendLog("未清理旧候选快照，文件已保留");}
+                    }
                     LoadSnapshots();
                 }
                 if(op==Operation.Capture)
@@ -216,6 +224,8 @@ public sealed partial class RailPanel
                     Notice("已保存 "+fileName+"。需要关联时请在新增或更新中选择该快照。",InfoBarSeverity.Success);
                     return;
                 }
+                if (GenshinMulti.LoginHolds.Load(project).GetValueOrDefault(accountKey) is {RestoredAt:null} held && held.Candidate!=fileName)
+                    throw new InvalidOperationException("请先采集本次掉线后的新快照，旧快照不能解除暂停");
                 var path=Path.Combine(store,fileName);
                 if(!File.Exists(path)) throw new InvalidOperationException("快照已不存在，请刷新后重试。");
                 var args=new List<string>{"-Action","Register","-ExpectedUid",id,"-Snapshot",path,"-Json"};
@@ -227,6 +237,12 @@ public sealed partial class RailPanel
                 await LoadAccountsCoreAsync();
                 var index=_accounts.FindIndex(a=>a.Uid==id && a.Snapshot==fileName);
                 if(index<0) throw new InvalidOperationException("登记已提交，未能从清单确认结果。请刷新清单。");
+                try { GenshinMulti.LoginHolds.TrackRailCapture(project,id,fileName,true); }
+                catch(Exception){AppendLog("候选标记更新失败，请检查目录权限");}
+                if (GenshinMulti.LoginHolds.Held(project,accountKey) &&
+                    !GenshinMulti.LoginHolds.Register(project,accountKey,fileName) &&
+                    GenshinMulti.LoginHolds.Load(project)[accountKey].Candidate!=fileName)
+                    throw new InvalidOperationException("所选快照未在本次掉线后采集，请重新采集并登记");
                 AccountBox.SelectedIndex=index;
                 UidBox.Text=id;
                 SyncSnapshot();

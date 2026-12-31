@@ -35,6 +35,51 @@ public sealed partial class RailPanel
     private void StopRunAllTimer() => _runAllTimer?.Stop();
 
     /// <summary>批跑轮询：定位本轮目录 → 增量读 run.log 转发/解析 → 更新进度 → 结束判定。</summary>
+    private RunAllAccountProgress? _lastWatchAccount;
+    private GenshinMulti.ActivityWatch _idleWatch = new();
+    private readonly Stopwatch _stepClock = new();
+    private bool _idleStopSent;
+    private TimeSpan _idleLimit;
+
+    private async Task CheckStandaloneProgressAsync()
+    {
+        var current=_runAllLogState.CurrentAccount;
+        if (QueueId!=null || current==null || AssistantStep is not string step) return;
+        if (!ReferenceEquals(current,_lastWatchAccount))
+        {
+            _idleLimit=TimeSpan.FromMinutes(GenshinMulti.Automation.Load(GenshinMulti.App.App.ProjectRoot).RailIdle);
+            _lastWatchAccount=current;
+            _idleWatch=new();
+            _stepClock.Restart();
+            _idleStopSent=false;
+        }
+        if(_idleStopSent || !_idleWatch.Stalled(_stepClock.Elapsed,step,_idleLimit)) return;
+        _idleStopSent=true;
+        AppendLog("[批跑] 长时间没有任务进展，停止本批并保留现场");
+        _=RunHost.Instance.NotifyQqAsync(GenshinMulti.QqNotifyCategory.FailureAlert,
+            "星铁"+GenshinMulti.GroupReport.Tail(current.Uid)+" · 长时间无进展，请检查登录状态和助手。尚未确认掉线。");
+        try {
+            // The worker controls the assistant. The desktop also fences the batch.
+            string? stop;
+            lock(_batchExitLock) stop=_runAllStopFile;
+            if(!string.IsNullOrEmpty(stop)) await File.WriteAllTextAsync(stop,"stop");
+            else await StopRunAllCurrentAsync();
+        }
+        catch(Exception) { AppendLog("[批跑] 未确认助手停止，请人工检查，不继续切号"); }
+    }
+
+    private void MarkExpired(string uid)
+    {
+        if (!Regex.IsMatch(uid,@"\A[0-9]{1,20}\z") || (QueueId!=null && uid!=SingleUid)) return;
+        try
+        {
+            var project=GenshinMulti.App.App.ProjectRoot;
+            GenshinMulti.LoginHolds.MarkExpired(project,"R:"+uid);
+            _=RunHost.Instance.QueueExpiryAsync("R:"+uid);
+        }
+        catch(Exception){AppendLog("无法保存掉线记录，请检查权限和备份");}
+    }
+
     private bool readingTick;
     private int settleTicks;
     private async void OnRunAllTick()
@@ -55,6 +100,7 @@ public sealed partial class RailPanel
             }
 
             ForwardNewRunLogLines();
+            await CheckStandaloneProgressAsync();
             UpdateRunAllProgressUi();
 
             var alive = IsTrackedProcessAlive(_runAllPid, out var actualStartUtc);
@@ -88,7 +134,7 @@ public sealed partial class RailPanel
     }
 
     /// <summary>
-    /// 幂等持久化星铁批跑进度（单账号成功进游即记 out\login-history.json，交棒 exit=0 即记 StarRail\out\state\yyyyMMdd.json）：
+    /// 幂等持久化星铁批跑进度（交棒有明确结果且未过期才记 out\login-history.json，交棒 exit=0 即记 StarRail\out\state\yyyyMMdd.json）：
     /// 轮询期间实时落盘，收尾（含中途手动停止/异常中断）再按 summary.json 兜底一次，确保已完成账号绝不丢失记录。
     /// </summary>
     private void PersistStarRailBatchProgress(IReadOnlyList<RunAllSummaryRow>? summaryRows = null)
@@ -102,11 +148,16 @@ public sealed partial class RailPanel
             foreach (var acc in _runAllLogState.Accounts)
             {
                 if (string.IsNullOrWhiteSpace(acc.Uid)) continue;
-                if ((acc.EnterExit == "0" || acc.HandoffStarted) && _recordedLoginUids.Add(acc.Uid))
+                if (acc.LoginExpired || summaryRows?.Any(r=>r.Uid==acc.Uid && r.CredentialStatus=="LOGIN_EXPIRED")==true)
+                {
+                    MarkExpired(acc.Uid);
+                    continue;
+                }
+                if ((acc.EnterAt.HasValue || acc.HandoffExit=="0") && _recordedLoginUids.Add(acc.Uid))
                 {
                     var at = acc.EnterAt.HasValue
                         ? new DateTimeOffset(DateTime.SpecifyKind(acc.EnterAt.Value, DateTimeKind.Local))
-                        : DateTimeOffset.Now;
+                        : new DateTimeOffset(_runAllStartedAtUtc).ToLocalTime();
                     GenshinMulti.StarRailState.RecordLogin(projRoot, acc.Uid, at, source);
                     if (QueueId != null && string.Equals(acc.Uid, SingleUid, StringComparison.Ordinal))
                         LastQueueLoginAt = at;
@@ -122,10 +173,16 @@ public sealed partial class RailPanel
                 foreach (var r in summaryRows)
                 {
                     if (string.IsNullOrWhiteSpace(r.Uid)) continue;
-                    var entered = r.Step == "交棒" || (r.Step == "进游戏" && r.Exit == 0);
+                    if (r.CredentialStatus=="LOGIN_EXPIRED" || _runAllLogState.Accounts.Any(a=>a.Uid==r.Uid && a.LoginExpired))
+                    {
+                        MarkExpired(r.Uid);
+                        continue;
+                    }
+                    var entered = r.Step=="交棒" && r.Exit is 0 or 1;
                     if (entered && _recordedLoginUids.Add(r.Uid))
                     {
-                        var at = DateTimeOffset.Now;
+                        var enter=_runAllLogState.Accounts.FirstOrDefault(a=>a.Uid==r.Uid)?.EnterAt ?? r.EnterAt;
+                        var at=enter.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(enter.Value,DateTimeKind.Local)) : new DateTimeOffset(_runAllStartedAtUtc).ToLocalTime();
                         GenshinMulti.StarRailState.RecordLogin(projRoot, r.Uid, at, source);
                         if (QueueId != null && string.Equals(r.Uid, SingleUid, StringComparison.Ordinal) && LastQueueLoginAt == null)
                             LastQueueLoginAt = at;
@@ -298,7 +355,11 @@ public sealed partial class RailPanel
             // A matching terminal report and permission to launch the next game are separate checks.
             QueueComplete = RunAllLogParser.ReportComplete(rows, expected, endMarkerSeen, _runAllLogState.Stopped);
             if(!QueueComplete)QueueProblem=!endMarkerSeen?"缺少批跑结束标记":_runAllLogState.Stopped?"脚本主动安全中止": "汇总与所选账号或任务步骤不一致";
+            QueueVerified=QueueComplete && rows.Count==1 && rows[0].Uid==SingleUid &&
+                rows[0].CredentialStatus=="VERIFIED" && !_runAllLogState.Accounts.Any(a=>a.LoginExpired);
             QueueFailed = rows.Count(r => r.Failed);
+            QueueLoginExpired = QueueComplete && rows.Any(r => r.Uid == SingleUid && r.Failed &&
+                (r.CredentialStatus == "LOGIN_EXPIRED" || _runAllLogState.Accounts.Any(a => a.Uid == r.Uid && a.LoginExpired)));
             QueueSummary = $"星铁成功 {rows.Count - QueueFailed}，失败 {QueueFailed}";
             QueueId = null;
         }
@@ -307,12 +368,22 @@ public sealed partial class RailPanel
             _runAllLogState,_runAllStartedAtUtc.ToLocalTime(),DateTime.Now,
             GenshinMulti.AccountNotes.ForGroup(GenshinMulti.App.App.ProjectRoot,true));
         BatchNotification=queued ? Task.CompletedTask : RunHost.Instance.NotifyQqAsync(GenshinMulti.QqNotifyCategory.PerGameReport, LastDetail);
-        if (!string.IsNullOrEmpty(_runAllStopFile))
+        string? stopFileToDelete;
+        TaskCompletionSource<bool>? batchExitTcs;
+        lock (_batchExitLock)
         {
-            try { if (File.Exists(_runAllStopFile)) File.Delete(_runAllStopFile); } catch { }
+            stopFileToDelete = _runAllStopFile;
             _runAllStopFile = null;
+            _runAllActive = false;
+            batchExitTcs = _batchExitTcs;
+            _batchExitTcs = null;
+            _standaloneStopSent = false;
         }
-        _runAllActive = false;
+        if (!string.IsNullOrEmpty(stopFileToDelete))
+        {
+            try { if (File.Exists(stopFileToDelete)) File.Delete(stopFileToDelete); } catch { }
+        }
+        batchExitTcs?.TrySetResult(true);
         BusyRing.IsActive = false;
         SetButtonsBusy(runningHandoff: false);
         // 批跑收尾续期会把清单指向最新快照 → 结束后刷新账号清单与小助手空闲状态
@@ -343,6 +414,8 @@ public sealed partial class RailPanel
         try
         {
             Directory.CreateDirectory(RunAllUiDir);
+            string? stopFile;
+            lock (_batchExitLock) stopFile = _runAllStopFile;
             File.WriteAllText(RunAllStatePath, RunAllStateFile.Serialize(new RunAllStateInfo
             {
                 Pid = _runAllPid,
@@ -352,6 +425,7 @@ public sealed partial class RailPanel
                 Task = _runAllTask,
                 Timeout = _runAllTimeout,
                 Finished = finished,
+                StopFile = stopFile,
             }));
         }
         catch (Exception ex) { AppendLog("[批跑][状态] " + ex.Message); }
@@ -392,10 +466,20 @@ public sealed partial class RailPanel
     /// 上一轮已结束 → 显示最终结果并写「上一轮批跑：&lt;结果&gt;（目录 …）」；
     /// 上一轮异常中断 → 如实显示。判定 = 状态文件（PID 存活 + 启动时刻一致 + 未标记结束）。
     /// </summary>
+    private void FlushExpiryAlerts()
+    {
+        var project=GenshinMulti.App.App.ProjectRoot;
+        if (!GenshinMulti.LoginHolds.TryLoad(project,out var rows)) return;
+        foreach(var kv in rows.Where(x=>x.Key.StartsWith("R:") && x.Value is {RestoredAt:null,AlertPending:true}))
+            _=RunHost.Instance.QueueExpiryAsync(kv.Key);
+    }
+
     private void RestoreRunAllState()
     {
         try
         {
+            RunAllLogParser.ReplayRecent(GenshinMulti.App.App.ProjectRoot,DateTime.Now,AppendLog);
+            FlushExpiryAlerts();
             var info = ReadRunAllState();
             if (info is null)
             {
@@ -413,7 +497,6 @@ public sealed partial class RailPanel
             switch (presence)
             {
                 case RunAllPresence.Running:
-                    _runAllActive = true;
                     _runAllPid = info.Pid;
                     _runAllStartedAtUtc = info.StartedAtUtc;
                     _runAllProcStartUtc = info.ProcessStartUtc ?? info.StartedAtUtc;
@@ -421,6 +504,13 @@ public sealed partial class RailPanel
                     _runAllTimeout = info.Timeout;
                     _runAllRunDir = info.RunDir is not null && File.Exists(Path.Combine(info.RunDir, "run.log"))
                         ? info.RunDir : null;
+                    lock (_batchExitLock)
+                    {
+                        _runAllActive = true;
+                        _batchExitTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        _standaloneStopSent = false;
+                        _runAllStopFile = info.StopFile;
+                    }
                     AppendLog($"[批跑] 检测到正在进行的批跑（PID={info.Pid} 任务={info.Task}），已接入进度显示与日志转发"
                               + (_runAllRunDir is null ? "" : $"；本轮目录：{_runAllRunDir}"));
                     if (_runAllRunDir is null)
@@ -440,6 +530,7 @@ public sealed partial class RailPanel
                     else AppendLog("[批跑] 上一轮批跑已结束（找不到日志目录）");
                     break;
                 case RunAllPresence.Aborted:
+                    if(info.RunDir!=null) RestoreExpired(info.RunDir,ReadSummaryRows(info.RunDir));
                     AppendLog("[批跑] 上一轮批跑异常中断（进程已不在，日志没有结束标记）"
                               + (info.RunDir is null ? "" : $"（目录 {info.RunDir}）"));
                     RunAllProgressText.Text = "上一轮批跑异常中断";
@@ -449,6 +540,20 @@ public sealed partial class RailPanel
         catch (Exception ex)
         {
             AppendLog("[批跑][恢复] " + ex.Message);
+            if (_runAllActive && (_runAllTimer == null || !_runAllTimer.IsRunning))
+            {
+                TaskCompletionSource<bool>? failedTcs;
+                lock (_batchExitLock)
+                {
+                    _runAllActive = false;
+                    failedTcs = _batchExitTcs;
+                    _batchExitTcs = null;
+                    _standaloneStopSent = false;
+                }
+                failedTcs?.TrySetResult(true);
+                BusyRing.IsActive = false;
+                SetButtonsBusy(runningHandoff: false);
+            }
         }
     }
 
@@ -474,17 +579,33 @@ public sealed partial class RailPanel
             catch { }
             finalText = RunAllLogParser.BuildFinalResultText(RunAllLogParser.ParseLines(lines));
         }
+        RestoreExpired(runDir,rows);
         SyncFinishedRunDirIfToday(runDir, rows);
         RunAllProgressText.Text = finalText;
         AppendLog($"{prefix}：{finalText}（目录 {runDir}）");
     }
 
     /// <summary>run.log 末尾是否有「==== 批跑结束」标记（只读文件末尾 8KB，共享打开）。</summary>
-    private static bool RunLogHasEndMarker(string runDir)
+    private void RestoreExpired(string runDir,IReadOnlyList<RunAllSummaryRow> rows)
     {
-        var path = Path.Combine(runDir, "run.log");
+        if (!DateTime.TryParseExact(Path.GetFileName(runDir),"yyyyMMdd-HHmmss",CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeLocal,out var start)) return;
+        var uids=rows.Where(r=>r.CredentialStatus=="LOGIN_EXPIRED").Select(r=>r.Uid).ToHashSet();
+        var log=Path.Combine(runDir,"run.log");
+        if(File.Exists(log))
+            foreach(var acc in RunAllLogParser.ParseLines(File.ReadAllLines(log)).Accounts)
+                if(acc.LoginExpired) uids.Add(acc.Uid);
+        foreach(var uid in uids)
+            GenshinMulti.LoginHolds.ReplayRailExpiry(GenshinMulti.App.App.ProjectRoot,uid,start);
+        FlushExpiryAlerts();
+    }
+
+    internal static bool RunLogHasEndMarker(string runDir)
+    {
         try
         {
+            if (string.IsNullOrWhiteSpace(runDir)) return false;
+            var path = Path.Combine(runDir, "run.log");
             if (!File.Exists(path)) return false;
             using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var len = (int)Math.Min(fs.Length, 8192);
@@ -535,7 +656,8 @@ public sealed partial class RailPanel
                 foreach (var acc in parsed.Accounts)
                 {
                     if (string.IsNullOrWhiteSpace(acc.Uid)) continue;
-                    if (acc.EnterExit == "0" && acc.EnterAt.HasValue)
+                    if (acc.LoginExpired || rows.Any(r=>r.Uid==acc.Uid && r.CredentialStatus=="LOGIN_EXPIRED")) continue;
+                    if (acc.EnterAt.HasValue)
                         GenshinMulti.StarRailState.RecordLogin(projRoot, acc.Uid, new DateTimeOffset(DateTime.SpecifyKind(acc.EnterAt.Value, DateTimeKind.Local)), "gui");
                     if (acc.HandoffExit == "0")
                         GenshinMulti.StarRailState.AddDoneState(projRoot, todayKey, acc.Uid);
@@ -543,22 +665,26 @@ public sealed partial class RailPanel
             }
             foreach (var r in rows)
             {
-                if (!string.IsNullOrWhiteSpace(r.Uid) && !r.Failed && r.Step == "交棒")
+                if (!string.IsNullOrWhiteSpace(r.Uid) && !r.Failed && r.Step == "交棒" && r.CredentialStatus!="LOGIN_EXPIRED")
                     GenshinMulti.StarRailState.AddDoneState(projRoot, todayKey, r.Uid);
             }
         }
         catch { }
     }
 
-    private async Task StopRunAllCurrentAsync()
+    private Task StopRunAllCurrentAsync() => StopRunAllCurrentAsync(skipManualStopWrite: false, manualStopAlreadyWritten: false);
+
+    private async Task StopRunAllCurrentAsync(bool skipManualStopWrite, bool manualStopAlreadyWritten)
     {
-        var wroteManualStop = false;
-        if (QueueId == null && !string.IsNullOrEmpty(_runAllStopFile))
+        var wroteManualStop = manualStopAlreadyWritten;
+        string? stopFile;
+        lock (_batchExitLock) stopFile = _runAllStopFile;
+        if (!skipManualStopWrite && QueueId == null && !string.IsNullOrEmpty(stopFile))
         {
             try
             {
                 Directory.CreateDirectory(RunAllUiDir);
-                File.WriteAllText(_runAllStopFile, "stop");
+                File.WriteAllText(stopFile, "stop");
                 wroteManualStop = true;
             }
             catch (Exception ex) { AppendLog("[停止][WARN] 写入批跑停止信号失败：" + ex.Message); }

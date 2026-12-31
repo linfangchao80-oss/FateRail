@@ -172,10 +172,13 @@ public static class GameVault
            || uid.Any(c=>!char.IsAsciiDigit(c)))throw Invalid();
         var s=Read(root);
         var master=WithDevice(s);
-        try {
-            var aad=Label(s.Id,$"snapshot/{game}/{uid}/{scope}");
-            return write?Seal(master,input,aad):Open(master,input,aad);
-        } finally {CryptographicOperations.ZeroMemory(master);}
+        try {return TransformSnapshot(s.Id,master,game,uid,scope,input,write);}
+        finally {CryptographicOperations.ZeroMemory(master);}
+    }
+    internal static byte[] TransformSnapshot(Guid id,byte[] master,string game,string uid,string scope,byte[] input,bool write)
+    {
+        var aad=Label(id,$"snapshot/{game}/{uid}/{scope}");
+        return write?Seal(master,input,aad):Open(master,input,aad);
     }
     public static byte[] Encrypt(string root,string game,string uid,string scope,byte[] data) =>
         Transform(root,game,uid,scope,data,true);

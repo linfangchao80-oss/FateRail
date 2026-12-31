@@ -1,5 +1,6 @@
 using Dual.Web;
 using GenshinMulti.App.Services;
+using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
@@ -58,7 +59,7 @@ public sealed partial class MainWindow
     }
     static int Seconds(DateTime? time)=>time.HasValue?Math.Max(0,(int)(DateTime.Now-time.Value).TotalSeconds):0;
     static int Mode(ScheduleSettings s)=>s.RailOnly?3:!s.BothGames?0:s.RailFirst?2:1;
-    private string Revision(Automation a,AppSettings s)=>WebId(JsonSerializer.Serialize(new{a,s.Schedule,s.QqNotify.Enabled,s.QqNotify.Categories}));
+    private string Revision(Automation a, AppSettings s) => WebId(ConfigRevision.ComputeCombined(a, s));
     private static string KeyOf(AccountConfig ac)=>"G:"+(string.IsNullOrEmpty(ac.Uid)?ac.Id:ac.Uid);
     private static string Caption(string? value)=>SafeDetail(value??"").ReplaceLineEndings(" ").Trim();
     // Numeric desktop aliases are display data in the authenticated account pickers.
@@ -76,7 +77,9 @@ public sealed partial class MainWindow
         var profiles=QueueOrder(a);
         var roster=profiles.Select(x=>x.Item).ToList();
         var map=roster.ToDictionary(x=>WebId(x.Key));
-        var settings=AppSettingsService.Load(Root,out var error);
+        var settingsRes=AppSettingsService.LoadForRead(Root);
+        var settings=settingsRes.Value;
+        var error=settingsRes.Error;
         var s=settings.Schedule;
         var version=Revision(a,settings);
         if(cmd.action=="history")
@@ -103,7 +106,7 @@ public sealed partial class MainWindow
                 id=WebId(KeyOf(ac)),rail=false,label=AccountCaption(ac.Id,KeyOf(ac)),note=Caption(ac.Note),
                 enabled=ac.Enabled,renewOnly=!ac.RunBetterGi
             }).Concat(QueueAccounts().Where(x=>x.Rail).Select(x=>new{
-                id=WebId(x.Key),rail=true,label=Caption(x.Name+GroupReport.Tail(x.Key[2..])),note=Caption(x.Note),enabled=true,renewOnly=false
+                id=WebId(x.Key),rail=true,label=Caption(x.Name+GroupReport.Tail(x.Key[2..])),note=Caption(x.Note),enabled=x.Enabled,renewOnly=false
             })).ToArray();
             return new(200,new{version,choices,
                 plan=new PlanEdit(s.Enabled,s.WindowStart,s.WindowEnd,s.FixedTime,s.RunBgi,Mode(s),
@@ -129,16 +132,19 @@ public sealed partial class MainWindow
             var g=0;var r=0;
             string currentName="";
             var defaults=error==null?DefaultPicks(a,s,profiles):new HashSet<string>();
+            var readable=LoginHolds.TryLoad(Root,out var holds);
             var rows=profiles.Select(x=>{
+                var pending=holds.GetValueOrDefault(x.Key)?.Pending==true;
+                var expired=!readable || holds.GetValueOrDefault(x.Key) is { RestoredAt:null };
                 var ordinal=x.Rail?"星铁 "+(++r):"原神 "+(++g);var name=DisplayTitle(x);
                 var row=d.Rows.GetValueOrDefault(x.Key);
                 if(x.Key==snap.ActiveItemKey)currentName=name;
                 var label=AccountCaption(x.Name,x.Key);
                 if(label=="" || label=="***")label=ordinal;
-                return new{id=WebId(x.Key),name,label,preselect=defaults.Contains(x.Key),failed=row?.Failed==true,note=Caption(x.Note),enabled=x.Enabled,renewOnly=x.RenewOnly,
-                    tail=GroupReport.Tail(x.Key[2..]).TrimStart(' ','·'),rail=x.Rail,state=row?.State??"未执行",minutes=a.MinutesFor(x.Key),
+                return new{id=WebId(x.Key),name,label,preselect=!expired && defaults.Contains(x.Key),failed=!expired && row?.Failed==true,loginExpired=expired,note=Caption(x.Note),enabled=x.Enabled,renewOnly=x.RenewOnly,
+                    tail=GroupReport.Tail(x.Key[2..]).TrimStart(' ','·'),rail=x.Rail,state=!readable?"记录异常":pending?"待验证":expired?LoginHolds.Status:row?.State==LoginHolds.Status?"已更新凭证":row?.State??"未执行",minutes=a.MinutesFor(x.Key),
                     custom=a.AccountTimeouts.ContainsKey(x.Key),position=d.Items.FindIndex(y=>y.Key==x.Key)+1,
-                    now=active && x.Key==snap.ActiveItemKey,held=snap.IsPaused && x.Key==snap.ActiveItemKey,detail=SafeDetail(row?.Detail??""),attempts=row?.Attempts??0,
+                    now=active && x.Key==snap.ActiveItemKey,held=snap.IsPaused && x.Key==snap.ActiveItemKey,detail=!readable?LoginHolds.Warning:pending?"请在桌面掉线账号页验证":expired?LoginHolds.Guidance:row?.State==LoginHolds.Status?"可单独补跑":SafeDetail(row?.Detail??""),attempts=row?.Attempts??0,
                     repairs=row?.Repairs??0,seconds=row?.Seconds??0};
             }).ToList();
             var done=focus.Count(x=>d.Rows.TryGetValue(x.Key,out var z)&&(z.Failed || z.State is "成功" or "跳过" or "中止"));
@@ -147,8 +153,8 @@ public sealed partial class MainWindow
             lock(_webTraceLock){currentWebStage=webStage;logCopy=webLog.Reverse().ToArray();}
             var stage=snap.IsRunning||alone?currentWebStage:RunHost.Instance.WaitCts!=null?"等待定时窗口":snap.LastResultMessage;
             return new Reply(200,new{
-                source=d.Source,planInfo=PlanInfo(s,a,profiles,error==null),active,busy,paused=snap.IsPaused,pausing=snap.IsPausing,canPause=snap.CanPause,skippable=snap.CanSkip,failed=d.Rows.Values.Any(x=>x.Failed),
-                recover=!busy && d.Active,version,run=snap.RunId,rows,timeout=a.Timeout,stamp=DateTime.Now.ToString("HH:mm:ss")+" 更新",
+                source=d.Source,planInfo=PlanInfo(s,a,profiles,error==null),active,busy,paused=snap.IsPaused,pausing=snap.IsPausing,canPause=snap.CanPause,skippable=snap.CanSkip,failed=rows.Any(x=>x.failed),
+                recover=!busy && d.Active && !d.DesktopRecoveryOnly,version,run=snap.RunId,rows,timeout=a.Timeout,stamp=DateTime.Now.ToString("HH:mm:ss")+" 更新",
                 today=DateTime.Today.ToString("yyyy-MM-dd"),
                 state=snap.IsStopping?"正在停止":active?(snap.IsPausing?"正在暂停 · 等待安全退出":snap.IsPaused?"已暂停":"正在执行"):alone?"单游戏任务":busy?"桌面助手忙碌":d.Active?"中断待恢复":"空闲",
                 current=active?(currentName==""?"准备或收尾中":currentName+" · "+snap.PhaseLabel):alone?(rail?.Running==true?"星铁":"原神"):"",
@@ -163,27 +169,13 @@ public sealed partial class MainWindow
         if(busy)return Reply.Error("当前任务进行中，结束后再操作");
         if(cmd.action is "timeout" or "order" or "policy" or "notices")
         {
-            if(error!=null || cmd.version!=version)return Reply.Error("设置已变化，请刷新后重新加载");
-            if(cmd.action=="timeout"){
-                if(cmd.minutes is <0 or >360 || cmd.id==null)return Reply.Error("超时值无效");
-                if(cmd.id=="default" && cmd.minutes>0)a.Timeout=cmd.minutes;
-                else if(map.TryGetValue(cmd.id,out var row))a.SetMinutes(row.Key,cmd.minutes);
-                else return Reply.Error("账号或分钟数无效");
-            }
-            else if(cmd.action=="order"){
-                if(cmd.ids==null || !map.Keys.ToHashSet().SetEquals(cmd.ids) || cmd.ids.Length!=map.Count)return Reply.Error("账号清单已变化");
-                a.Order=cmd.ids.Select(id=>map[id].Key).ToList();
-            }
-            else if(cmd.action=="policy"){
-                if(cmd.policy is not {retries:>=0 and <=3,timeout:>=1 and <=360} p)return Reply.Error("重试次数或分钟数不正确");
-                a.Retries=p.retries;a.Timeout=p.timeout;a.CatchUp=p.catchUp;a.Applied=true;a.Makeup=p.makeup;
-            }
-            else{
+            if(cmd.action=="notices")
+            {
+                if(settingsRes.Status is ConfigLoadStatus.Corrupted or ConfigLoadStatus.Locked or ConfigLoadStatus.Error)
+                    return Reply.Error("无法读取桌面设置："+settingsRes.Error);
+                if(cmd.version!=version)return Reply.Error("设置已变化，请刷新后重新加载");
                 if(cmd.notices is not {} n)return Reply.Error("通知选项不全");
-                var priorEnabled=settings.QqNotify.Enabled;
-                var priorCategories=(settings.QqNotify.Categories??new QqNotifyCategorySettings()).Clone();
-                settings.QqNotify.Enabled=n.enabled;
-                settings.QqNotify.Categories=new QqNotifyCategorySettings{
+                var nextCategories=new QqNotifyCategorySettings{
                     QueueStart=n.queueStart,
                     SingleAccountSuccess=n.singleSuccess,
                     FailureAlert=n.failureAlert,
@@ -191,13 +183,58 @@ public sealed partial class MainWindow
                     DualQueueSummary=n.dualSummary,
                     ManualStopAndSkip=n.manualStopSkip,
                 };
-                if(n.enabled && !SecretStore.Resolve(Root,settings.QqNotify).IsConfigured)return Reply.Error("请先在桌面助手配置 QQ 机器人");
-                a.Details=n.details;
-                AppSettingsService.Save(Root,settings);
-                try{Automation.Save(Prefs,a);}catch{settings.QqNotify.Enabled=priorEnabled;settings.QqNotify.Categories=priorCategories;AppSettingsService.Save(Root,settings);throw;}
+                var candidateQq=settings.QqNotify.Clone();
+                candidateQq.Enabled=n.enabled;
+                candidateQq.Categories=nextCategories.Clone();
+                if(n.enabled && !SecretStore.Resolve(Root,candidateQq).IsConfigured)return Reply.Error("请先在桌面助手配置 QQ 机器人");
+                try
+                {
+                    ConfigStore.UpdateBothChecked(Root, ConfigRevision.ComputeCombined(a, settings), (auto, st) =>
+                    {
+                        st.QqNotify.Enabled=n.enabled;
+                        st.QqNotify.Categories=nextCategories.Clone();
+                        auto.Details = n.details;
+                    });
+                }
+                catch (Exception ex) when (ex is ConfigConflictException or InvalidDataException or IOException or InvalidOperationException or JsonException)
+                {
+                    return Reply.Error(ex.Message);
+                }
+                if (BotFrame.Content is Views.QqBotPage bot)
+                {
+                    try { bot.WebNoticesSaved(); }
+                    catch (Exception ex) { App.CrashLog("同步网页通知设置", ex); }
+                }
                 return Reply.Ok("通知设置已保存");
             }
-            Automation.Save(Prefs,a);
+            if(error!=null || cmd.version!=version)return Reply.Error("设置已变化，请刷新后重新加载");
+            Action<Automation> mutate;
+            if (cmd.action == "timeout")
+            {
+                if (!(cmd.minutes is >= 0 and <= 360 && cmd.id != null)) return Reply.Error("超时值无效");
+                if (cmd.id == "default" && cmd.minutes > 0) mutate = x => x.Timeout = cmd.minutes;
+                else if (map.TryGetValue(cmd.id, out var row)) mutate = x => x.SetMinutes(row.Key, cmd.minutes);
+                else return Reply.Error("账号或分钟数无效");
+            }
+            else if (cmd.action == "order")
+            {
+                if(cmd.ids==null || !map.Keys.ToHashSet().SetEquals(cmd.ids) || cmd.ids.Length!=map.Count)return Reply.Error("账号清单已变化");
+                var newOrder = cmd.ids.Select(id => map[id].Key).ToList();
+                mutate = x => x.Order = newOrder;
+            }
+            else
+            {
+                if (cmd.policy is not { retries: >= 0 and <= 3, timeout: >= 1 and <= 360 } p) return Reply.Error("重试次数或分钟数不正确");
+                mutate = x => { x.Retries = p.retries; x.Timeout = p.timeout; x.CatchUp = p.catchUp; x.Applied = true; x.Makeup = p.makeup; };
+            }
+            try
+            {
+                ConfigStore.UpdateAutomationChecked(Root, ConfigRevision.ComputeAutomation(a), mutate);
+            }
+            catch (Exception ex) when (ex is ConfigConflictException or InvalidDataException or IOException or InvalidOperationException or JsonException)
+            {
+                return Reply.Error(ex.Message);
+            }
             return Reply.Ok("设置已保存");
         }
         if(cmd.run!=snap.RunId)return Reply.Error("队列状态已变化，请刷新");
@@ -209,13 +246,14 @@ public sealed partial class MainWindow
             if(cmd.ids==null || cmd.ids.Length==0 || cmd.ids.Distinct().Count()!=cmd.ids.Length || !cmd.ids.All(map.ContainsKey))return Reply.Error("请选择有效账号");
             if(cmd.version!=version)return Reply.Error("账号顺序或设置已更新，请重新确认名单");
             picks=cmd.ids.Select(id=>map[id]).ToList();
+            if(picks.Any(x=>LoginHolds.Held(Root,x.Key)))return Reply.Error("账号需手动登录并重新采集凭证，请刷新名单");
             if(cmd.action=="retry" && picks.Any(x=>d.Rows.GetValueOrDefault(x.Key)?.Failed!=true))return Reply.Error("请选择失败账号");
             if(profiles.Any(x=>!x.Enabled && picks.Any(y=>y.Key==x.Key)))return Reply.Error("名单里有已禁用的账号，请重新选择");
             var distinctGames=picks.Select(x=>x.GamePrefix).Distinct(StringComparer.Ordinal).Count();
             if(distinctGames>1 && picks.Zip(picks.Skip(1)).Count(z=>!string.Equals(z.First.GamePrefix,z.Second.GamePrefix,StringComparison.Ordinal))>distinctGames-1)return Reply.Error("请按游戏分组执行");
         }
         else if(cmd.action=="start")return Reply.Error("请刷新网页并勾选本次执行账号");
-        else if(cmd.action=="recover" && (!d.Active || d.Force))return Reply.Error("只能在桌面端恢复强制执行");
+        else if(cmd.action=="recover" && (!d.Active || d.DesktopRecoveryOnly))return Reply.Error("强制执行和凭证验证只能在桌面恢复");
         else if(cmd.action is not ("retry" or "start" or "recover"))return Reply.Error("无效操作");
         var task=RunDualAsync(null,cmd.action switch{"retry"=>"failed","recover"=>"resume",_=>"web"},picks,true);
         if(task.IsCompletedSuccessfully && task.Result.Code==1)return Reply.Error("启动失败，请检查账号、实例和任务选择");
@@ -227,14 +265,23 @@ public sealed partial class MainWindow
         if(Busy || _runsInFlight>0)return Reply.Error("当前任务正在执行或等待定时窗口，请在任务结束后保存");
         if(managing || GlobalFrame.Content is Views.SchedulePage { IsSavingPlan:true } || BotFrame.Content is Views.QqBotPage { IsSavingBot:true })
             return Reply.Error("其他设置正在保存或检测中，请稍后再试");
-        var old=Automation.Load(Root);
-        var config=AppSettingsService.Load(Root,out var err);
-        if(err!=null || cmd.version!=Revision(old,config))return Reply.Error("设置已变化，请重新加载");
+        Automation old;
+        try{old=Automation.Load(Root);}
+        catch(Exception ex) when(ex is InvalidDataException or IOException or InvalidOperationException or JsonException)
+        {
+            return Reply.Error("无法读取自动化设置："+ex.Message);
+        }
+        var configRes=AppSettingsService.LoadForRead(Root);
+        if(configRes.Status is ConfigLoadStatus.Corrupted or ConfigLoadStatus.Locked or ConfigLoadStatus.Error)
+            return Reply.Error("无法读取桌面设置："+configRes.Error);
+        var config=configRes.Value;
+        var expectedCombinedRev = ConfigRevision.ComputeCombined(old, config);
+        if (cmd.version != WebId(expectedCombinedRev)) return Reply.Error("设置已变化，请重新加载");
         if(cmd.plan is not {mode:>=0 and <=3,accounts:not null,slots:{Length:<=20}} edit)return Reply.Error("计划格式无效");
         bool Valid(string t)=>AppSettingsService.TryParseTime(t,out var ts) && t==AppSettingsService.TimeText(ts);
         if(!Valid(edit.start)|| !Valid(edit.end) || edit.slots.Any(x=>x==null||!Valid(x.Time)||x.Mode is <0 or >3)
             ||edit.slots.Select(x=>x.Time).Append(edit.start).Distinct().Count()!=edit.slots.Length+1)return Reply.Error("时段无效或重复");
-        var a=Automation.Load(Root);
+        var a = JsonSerializer.Deserialize<Automation>(JsonSerializer.Serialize(old))!;
         a.Slots=edit.slots.ToList();
         var chosen=Roster().Where(x=>edit.accounts.Contains(WebId(x.Key))).ToList();
         if(chosen.Count!=edit.accounts.Length)return Reply.Error("名单变化，请刷新");
@@ -248,8 +295,9 @@ public sealed partial class MainWindow
         var enabledGs=app.Accounts.Where(x=>x.Enabled).ToArray();
         var pickedGs=enabledGs.Where(x=>chosen.Any(y=>y.Key==KeyOf(x))).Select(x=>x.Id).ToArray();
         s.AccountIds=enabledGs.Length>0 && pickedGs.Length==enabledGs.Length && (s.Enabled || s.BothGames || s.RailOnly) ? null : pickedGs;
-        s.RailUids=chosen.Where(x=>x.Rail).Select(x=>x.Key[2..]).ToArray();
-        if(s.Enabled && (pickedGs.Length!=chosen.Count(x=>!x.Rail) || a.Plans(s).Any(p=>
+        var enabledRailKeys=QueueAccounts().Where(x=>x.Rail && x.Enabled).Select(x=>x.Key).ToHashSet(StringComparer.Ordinal);
+        s.RailUids=chosen.Where(x=>x.Rail && enabledRailKeys.Contains(x.Key)).Select(x=>x.Key[2..]).ToArray();
+        if(s.Enabled && (pickedGs.Length!=chosen.Count(x=>!x.Rail) || s.RailUids.Length!=chosen.Count(x=>x.Rail) || a.Plans(s).Any(p=>
             !p.RailOnly && pickedGs.Length==0 || (p.BothGames||p.RailOnly)&&s.RailUids.Length==0)))
             return Reply.Error("请为每个计划选择相应的启用账号");
         a.Excluded.RemoveAll(k=>chosen.Any(x=>x.Key==k));
@@ -264,15 +312,33 @@ public sealed partial class MainWindow
             token.ThrowIfCancellationRequested();
             if(_queueCoordinator.IsRunning || RunHost.Instance.IsBusy || rail?.Running==true)return Reply.Error("任务已开始，请稍后操作");
             await Task.Run(()=>Register(a,s));
-            try{
-                var latest=AppSettingsService.Load(Root,out var problem);
-                if(problem!=null || Revision(Automation.Load(Root),latest)!=cmd.version)throw new InvalidOperationException();
-                latest.Schedule=s;
-                Automation.Save(Prefs,a);AppSettingsService.Save(Root,latest);
-            }catch{
-                Automation.Save(Prefs,old);
-                await Task.Run(()=>Register(old,before));
-                throw;
+            try
+            {
+                var slotsCopy = a.Slots.ToList();
+                var excludedCopy = a.Excluded.ToList();
+                var scheduleCopy = s.Clone();
+                ConfigStore.UpdateBothChecked(Root, expectedCombinedRev, (auto, st) =>
+                {
+                    auto.Slots = slotsCopy;
+                    auto.Excluded = excludedCopy;
+                    st.Schedule = scheduleCopy;
+                });
+            }
+            catch (Exception ex) when (ex is ConfigConflictException or InvalidDataException or IOException or InvalidOperationException or JsonException)
+            {
+                try
+                {
+                    var rollbackAuto = old;
+                    var rollbackSchedule = before;
+                    try{
+                        rollbackAuto = Automation.Load(Root);
+                        rollbackSchedule = AppSettingsService.LoadStrict(Root).Schedule;
+                    }
+                    catch { }
+                    await Task.Run(() => Register(rollbackAuto, rollbackSchedule));
+                }
+                catch { }
+                return Reply.Error(ex.Message);
             }
             if(GlobalShell.Visibility==Visibility.Visible && GlobalFrame.Content is Views.SchedulePage desktop){
                 try{desktop.WebPlanSaved();}

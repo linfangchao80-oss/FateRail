@@ -424,6 +424,14 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class Win32Click {
+    [StructLayout(LayoutKind.Sequential)] public struct CursorPoint {public int X,Y;}
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(CursorPoint p);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out CursorPoint p);
+    public static bool OnTarget(IntPtr w,int x,int y){
+        CursorPoint p;
+        return GetCursorPos(out p) && p.X==x && p.Y==y && WindowFromPoint(p)==w && GetForegroundWindow()==w;
+    }
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, UIntPtr dwExtraInfo);
@@ -477,16 +485,22 @@ function Invoke-AutoClick {
         if ($null -eq $slotYY -or $slotYY -eq 0) { $slotYY = $slotY }
 
         Write-RunLog "自动点击：槽位#$slot → ($slotX, $slotYY)" -Level INFO
+        if([Win32Click]::GetForegroundWindow() -ne $Hwnd){return $false}
         [Win32Click]::SetCursorPos([int]$slotX, [int]$slotYY) | Out-Null
         Start-Sleep -Milliseconds 300
+        if([Win32Click]::GetForegroundWindow() -ne $Hwnd){return $false}
+        if(![Win32Click]::OnTarget($Hwnd,$slotX,$slotYY)){return $false}
         [Win32Click]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero) # LEFTDOWN
         Start-Sleep -Milliseconds 80
         [Win32Click]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero) # LEFTUP
         Start-Sleep -Seconds 1
 
         # 大门「点击进入」按钮（屏幕中央偏下，近似）
+        if([Win32Click]::GetForegroundWindow() -ne $Hwnd){return $false}
         [Win32Click]::SetCursorPos(960, 700) | Out-Null
         Start-Sleep -Milliseconds 300
+        if([Win32Click]::GetForegroundWindow() -ne $Hwnd){return $false}
+        if(![Win32Click]::OnTarget($Hwnd,960,700)){return $false}
         [Win32Click]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
         Start-Sleep -Milliseconds 80
         [Win32Click]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
@@ -510,9 +524,12 @@ function Stop-GameGracefully {
     .OUTPUTS
         $true=已退出；$false=仍存活。
     #>
+    param($Owner)
     $procs = @(Get-Process -Name 'YuanShen' -ErrorAction SilentlyContinue)
     if ($procs.Count -eq 0) { return $true }
 
+    if(!$Owner -or $Owner.HasExited -or $procs.Count -ne 1 -or $Owner.Id -ne $procs[0].Id -or
+       $Owner.StartTime -ne $procs[0].StartTime -or !$Owner.Path -or $Owner.Path -ne $procs[0].Path){return $false}
     # 1) CloseMainWindow
     foreach ($p in $procs) {
         try { $p.CloseMainWindow() | Out-Null } catch { }
@@ -527,6 +544,7 @@ function Stop-GameGracefully {
             try {
                 $null = [Win32Click]::SetForegroundWindow($h)
                 Add-Type -AssemblyName System.Windows.Forms
+                if($Owner.HasExited -or [Win32Click]::GetForegroundWindow() -ne $h){return $false}
                 [System.Windows.Forms.SendKeys]::SendWait('%{F4}')
                 Start-Sleep -Seconds 2
             } catch { }
@@ -584,6 +602,15 @@ function Invoke-AccountRound {
 
     Write-RunLog "══════ 账号 $id (UID $uid) 开始 ══════" -Level STEP
 
+    . (Join-Path $PSScriptRoot 'lib/LoginGuard.ps1')
+    $legacyLog=$null
+    $guardKey=if([string]::IsNullOrWhiteSpace($uid)){"G:$id"}else{"G:$uid"}
+    try { Assert-CruiseReady $PSScriptRoot $guardKey }
+    catch {
+        $rep.result='skipped'; $rep.failureReason=$_.Exception.Message
+        $rep.endedAt=Get-IsoNow
+        return $rep
+    }
     # 0) 前置：快照存在 + 未过期
     $age = Get-CredentialAgeHours -SnapshotName $snap
     if ($null -eq $age) {
@@ -728,6 +755,8 @@ function Invoke-AccountRound {
     if (Invoke-ShouldProcessGuard -Action "启动游戏 $gameExe") {
         try {
             if ([Diagnostics.Process]::GetProcessesByName("StarRail").Length) { throw "星铁正在运行，不启动原神" }
+            $legacyLog=Join-Path $env:USERPROFILE "AppData/LocalLow/miHoYo/原神/output_log.txt"
+            $legacyStarted=[datetime]::UtcNow
             if ($launchArgs.Count -gt 0) {
                 Write-RunLog "账号 $id：启动原神附加参数：$launchArgsDisplay" -Level INFO
                 $psi = [System.Diagnostics.ProcessStartInfo]::new()
@@ -736,16 +765,17 @@ function Invoke-AccountRound {
                 $psi.UseShellExecute = $true
                 foreach ($a in $launchArgs) { $psi.ArgumentList.Add($a) }
                 $startedProc = [System.Diagnostics.Process]::Start($psi)
-                if ($null -ne $startedProc) { $startedProc.Dispose() }
+                # Keep launch evidence until cleanup.
             }
             else {
                 Write-RunLog "账号 $id：启动原神（未配置自定义启动参数，按默认方式启动）" -Level INFO
-                Start-Process -FilePath $gameExe -WorkingDirectory $workDir | Out-Null
+                $startedProc=Start-Process -FilePath $gameExe -WorkingDirectory $workDir -PassThru
             }
             $proc = Wait-ProcessAppear -ProcessName 'YuanShen' -TimeoutSec $TimeoutGameProcess
             if ($null -eq $proc) {
                 throw "启动后 $TimeoutGameProcess 秒内未检测到 YuanShen 进程"
             }
+            if(!$startedProc -or $startedProc.HasExited -or $startedProc.Id -ne $proc.Id -or $startedProc.Path -ne [IO.Path]::GetFullPath($gameExe)){throw "游戏进程归属未知"}
             $hwnd = Wait-GameWindow -Proc $proc -TimeoutSec $TimeoutGameWindow
             if ($hwnd -eq [IntPtr]::Zero) {
                 throw "启动后 $TimeoutGameWindow 秒内窗口句柄仍为 0"
@@ -772,6 +802,7 @@ function Invoke-AccountRound {
     Write-RunLog "账号 $id：自动完成登录页（目标 UID $uid）" -Level STEP
 
     $swLogin = StageWatch
+    $worldConfirmed=$false
     $loginOk = $false
     $autoEnterAvailable = $null -ne (Get-Command 'Start-GenshinAutoEnter' -ErrorAction SilentlyContinue)
 
@@ -779,9 +810,10 @@ function Invoke-AccountRound {
         # 全自动：调 GenshinClick 的自动进入（需要管理员权限）
         Write-RunLog "账号 $id：使用 GenshinClick 自动点击登录页" -Level INFO
         try {
-            $enterResult = Start-GenshinAutoEnter -TargetUid $uid `
+            $enterResult = Start-GenshinAutoEnter -OwnerId $startedProc.Id -OwnerTicks $startedProc.StartTime.ToUniversalTime().Ticks -TargetUid $uid `
                 -TimeoutSeconds $TimeoutManualLogin -IntervalSeconds 5
             if ($enterResult.Success) {
+                $worldConfirmed=$true
                 $loginOk = $true
                 Write-RunLog ("账号 $id：自动进入成功（阶段=$($enterResult.Stage) 点击=$($enterResult.Clicks) 次 " +
                     "耗时=$($enterResult.ElapsedSeconds)s）") -Level OK
@@ -812,7 +844,7 @@ function Invoke-AccountRound {
         while ((Get-Date) -lt $deadline) {
             if ($autoEnterAvailable) {
                 try {
-                    if ((Get-GenshinLoginStage) -eq 'InWorld') { $loginOk = $true; break }
+                    if ((Get-GenshinLoginStage) -eq 'InWorld') { $worldConfirmed=$true; $loginOk = $true; break }
                 }
                 catch {
                     # 识别失败时退回 UID 兜底
@@ -827,12 +859,20 @@ function Invoke-AccountRound {
     }
 
     Set-StageDone $rep 'login' $swLogin.ElapsedMilliseconds
+    if($legacyLog -and [IO.File]::Exists($legacyLog)){
+        try {Assert-CruiseGameLog $legacyLog $legacyStarted $PSScriptRoot $guardKey -WorldConfirmed:$worldConfirmed}
+        catch {if($_.Exception.Message -match '登录已失效'){
+            $rep.result='failed';$rep.failureReason='登录已失效，账号暂停';$rep.endedAt=Get-IsoNow
+            Stop-GameGracefully -Owner $startedProc | Out-Null
+            return $rep
+        }}
+    }
 
     if (-not $loginOk) {
         Write-RunLog "账号 $id：$([math]::Round($TimeoutManualLogin/60)) 分钟内未能进入游戏，判定失败" -Level FAIL
         $rep.result = 'failed'; $rep.failureReason = "登录超时：未能进入游戏世界（当前 UID=$(Get-LiveUid)）"
         $rep.endedAt = Get-IsoNow
-        Stop-GameGracefully | Out-Null
+        Stop-GameGracefully -Owner $startedProc | Out-Null
         return $rep
     }
 
@@ -842,7 +882,7 @@ function Invoke-AccountRound {
         Write-RunLog "账号 $id：⚠ 已进世界但 UID=$worldUid，与目标 $uid 不一致" -Level FAIL
         $rep.result = 'failed'; $rep.failureReason = "进错账号：期望 $uid 实际 $worldUid"
         $rep.endedAt = Get-IsoNow
-        Stop-GameGracefully | Out-Null
+        Stop-GameGracefully -Owner $startedProc | Out-Null
         return $rep
     }
     Write-RunLog "账号 $id：已确认进入目标账号 $uid 的世界" -Level OK
@@ -931,7 +971,7 @@ function Invoke-AccountRound {
         Write-RunLog "账号 $id：确保游戏完全退出" -Level STEP
         $swExit = StageWatch
         if (Invoke-ShouldProcessGuard -Action '关闭游戏') {
-            $exited = Stop-GameGracefully
+            $exited = Stop-GameGracefully -Owner $startedProc
             if (-not $exited) {
                 Write-RunLog "账号 $id：游戏未退出，跳过凭证续期（避免写坏）" -Level FAIL
                 $rep.result = 'failed'; $rep.failureReason = '游戏未能退出，无法续期凭证'
@@ -963,6 +1003,10 @@ function Invoke-AccountRound {
         $renewOk = $false
         try {
             if (Invoke-ShouldProcessGuard -Action "续期快照 $snap") {
+                Assert-CruiseReady $PSScriptRoot $guardKey
+                $log=Get-Item -LiteralPath $legacyLog -ErrorAction Stop
+                if(!$log.Length -or $log.LastWriteTimeUtc -lt $legacyStarted){throw '缺少本轮可读游戏日志，保留原凭证'}
+                Assert-CruiseGameLog $legacyLog $legacyStarted $PSScriptRoot $guardKey -WorldConfirmed:$worldConfirmed
                 $renew = New-GenshinCredSnapshot -Name $snap -Scope Identity -OutDir $CredDir -ExpectedUid $uid -Force
                 $renewUid = [string]$renew.Uid
                 if ($renewUid -eq $uid) {

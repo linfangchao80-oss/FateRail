@@ -141,6 +141,7 @@ public sealed partial class AccountsPage
                 case "add":
                 {
                     var dlg = new AccountEditDialog(null, true, globalRoot, existingAccounts) { XamlRoot = XamlRoot };
+                    App.ApplyDialogTheme(dlg);
                     await dlg.ShowAsync();
                     break;
                 }
@@ -148,6 +149,7 @@ public sealed partial class AccountsPage
                 {
                     if (first is null) break;
                     var dlg = new AccountEditDialog(first, false, globalRoot, existingAccounts) { XamlRoot = XamlRoot };
+                    App.ApplyDialogTheme(dlg);
                     await dlg.ShowAsync();
                     break;
                 }
@@ -162,6 +164,7 @@ public sealed partial class AccountsPage
                 {
                     if (cfg is null) break;
                     var dlg = new AccountOrderDialog(cfg.Accounts, cfg.Policy) { XamlRoot = XamlRoot };
+                    App.ApplyDialogTheme(dlg);
                     await dlg.ShowAsync();
                     break;
                 }
@@ -177,6 +180,7 @@ public sealed partial class AccountsPage
                         CloseButtonText = "取消",
                         DefaultButton = ContentDialogButton.Close,
                     };
+                    App.ApplyDialogTheme(dlg);
                     await dlg.ShowAsync();
                     break;
                 }

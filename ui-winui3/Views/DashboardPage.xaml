@@ -7,7 +7,13 @@
          数据采集全部走后台线程（含 PowerShell 的快照列表与计划任务查询），UI 线程只做展示。 -->
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <StackPanel Padding="24,16,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
+        <!-- 贴左自适应铺展：宽屏下最高 1200px 且紧贴左侧导航栏，与星铁首页总览及全局设置对齐 -->
+        <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch">
 
             <!-- ===== 标题行：状态胶囊 + 更新时间 + 刷新 ===== -->
             <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
@@ -173,6 +179,7 @@
                 </StackPanel>
             </Border>
 
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

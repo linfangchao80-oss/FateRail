@@ -117,12 +117,18 @@ namespace StarRailClick {
         public struct RECT  { public int Left, Top, Right, Bottom; }
 
         /// <summary>单击：移动光标 → 按下 → 抬起</summary>
-        public static void Click(int x, int y) {
-            SetCursorPos(x, y);
+        [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT point);
+        public static bool VisibleCenter(IntPtr expected,int x,int y) {
+            return GetForegroundWindow()==expected && WindowFromPoint(new POINT{X=x,Y=y})==expected;
+        }
+        public static bool Click(int x, int y, IntPtr expected) {
+            if (expected==IntPtr.Zero || GetForegroundWindow()!=expected || !SetCursorPos(x,y)) return false;
             System.Threading.Thread.Sleep(250);
+            if (!GetCursorPos(out var point) || point.X!=x || point.Y!=y || WindowFromPoint(point)!=expected || GetForegroundWindow()!=expected) return false;
             mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
             System.Threading.Thread.Sleep(150);
             mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+            return true;
         }
 
         /// <summary>只移动不改键，用于验证权限是否足够</summary>
@@ -322,13 +328,12 @@ function Invoke-StarRailClick {
     if (-not $w) { throw '星铁未运行。' }
 
     if ($EnsureForeground -or -not $w.IsForeground) {
-        # 切前台失败不抛错，只是警告后继续点击（某些阶段切不过去是暂时的，
-        # 点击本身若无害（点空处），多试几轮往往就能成）。
+        # 切前台失败则跳过点击。
         $ok = $false
         try { $ok = Set-StarRailForeground -MaxAttempts 6 -DelayMs 400 }
         catch { Write-Verbose "切前台异常：$($_.Exception.Message)" }
         if (-not $ok) {
-            Write-Warning '未能把星铁切到前台，仍尝试点击（可能被忽略）'
+            Write-Warning '未能切到游戏前台，跳过点击'; return
         }
         $w = Get-StarRailWindow
         if (-not $w) { throw '星铁窗口在切换过程中消失。' }
@@ -346,7 +351,20 @@ function Invoke-StarRailClick {
     $screenY = $w.OriginY + $sy
     Write-Verbose "点击：客户区($sx,$sy) -> 屏幕($screenX,$screenY)"
 
-    [StarRailClick.Native]::Click($screenX, $screenY)
+    $live = Get-StarRailWindow
+    # In an automatic run these two parameters are inherited from Start-StarRailAutoEnter.
+    $expected=Get-Variable -Name OwnerId -ValueOnly -ErrorAction SilentlyContinue
+    if ($expected) {
+        if (!$live -or $live.ProcessId -ne $expected) { throw "游戏窗口归属已变化" }
+        $launch=[Diagnostics.Process]::GetProcessById($expected)
+        try {
+            if($launch.StartTime.ToUniversalTime().Ticks -ne $OwnerTicks){throw "游戏启动时间不匹配"}
+        } finally {$launch.Dispose()}
+    }
+    if (!$live -or !$live.IsForeground -or $live.Handle -ne $w.Handle -or $live.ProcessId -ne $w.ProcessId -or
+        [StarRailClick.Native]::GetForegroundWindow() -ne $w.Handle) { return }
+    if (![StarRailClick.Native]::Click($screenX, $screenY, $w.Handle)) { return }
+    $script:SentInput=$true
     return [pscustomobject]@{
         ClientX = $sx; ClientY = $sy
         ScreenX = $screenX; ScreenY = $screenY
@@ -577,6 +595,39 @@ function Get-StarRailLiveUidForClick {
 
 #region ── 组合：自动进入游戏（登录页/公告/大门页 → InWorld）────────────────
 
+function Test-StarRailFrameOwner($Before,$After,[int]$Expected,[long]$Ticks){
+    if(!$Before -or !$After -or !$After.IsForeground -or !$After.IsWindowVisible -or
+        $Before.Handle -ne $After.Handle -or $Before.ProcessId -ne $After.ProcessId -or
+        $After.ProcessId -ne $Expected){return $false}
+    try{
+        $proc=[Diagnostics.Process]::GetProcessById($Expected)
+        try { return $proc.StartTime.ToUniversalTime().Ticks -eq $Ticks } finally {$proc.Dispose()}
+    }catch{return $false}
+}
+function Test-StarRailExpiryFrame([string]$Path) {
+    if(!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)){return $false}
+    $p=$null
+    try {
+        $psi=[Diagnostics.ProcessStartInfo]::new()
+        $psi.FileName=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $psi.UseShellExecute=$false
+        $psi.CreateNoWindow=$true
+        foreach($arg in @('-NoProfile','-NonInteractive','-ExecutionPolicy','RemoteSigned','-File',(Join-Path $PSScriptRoot 'Read-ExpiryFrame.ps1'),'-Path',$Path)){
+            $psi.ArgumentList.Add($arg)
+        }
+        $p=[Diagnostics.Process]::Start($psi)
+        if(!$p.WaitForExit(5000)){if(!$p.HasExited){$p.Kill($false)};return $false}
+        return $p.ExitCode -eq 7
+    } catch {return $false} finally {if($p){$p.Dispose()}}
+}
+
+function Test-CruiseExpirySample($Window,$File,$Id,$Ticks,$Uid){
+    $after=Get-StarRailWindow
+    return (Test-StarRailFrameOwner $Window $after $Id $Ticks) -and
+        (Test-StarRailExpiryFrame $File) -and
+        (Test-StarRailFrameOwner $after (Get-StarRailWindow) $Id $Ticks) -and
+        (Test-StarRailUidMatch -TargetUid $Uid -ActualUid (Get-StarRailLiveUidForClick))
+}
 function Start-StarRailAutoEnter {
     <#
     .SYNOPSIS
@@ -638,7 +689,8 @@ function Start-StarRailAutoEnter {
         [scriptblock] $StageProbe,
         [scriptblock] $ClickProbe,
         [scriptblock] $UidProbe,
-        [scriptblock] $WindowProbe
+        [scriptblock] $WindowProbe,
+        [int] $OwnerId=0, [long] $OwnerTicks=0
     )
 
     $offline = ($null -ne $StageProbe -or $null -ne $ClickProbe -or $null -ne $UidProbe -or $null -ne $WindowProbe)
@@ -679,6 +731,7 @@ function Start-StarRailAutoEnter {
     $frameIndex = 0
     while ((Get-Date) -lt $deadline) {
         $frameIndex++
+        $script:SentInput=[bool]$ClickProbe
 
         # 取窗口（真实 or 测试替身）
         $w = if ($WindowProbe) { & $WindowProbe } else { Get-StarRailWindow }
@@ -697,6 +750,7 @@ function Start-StarRailAutoEnter {
         $savePath = $null
         if (-not [string]::IsNullOrEmpty($EvidenceDir)) {
             $savePath = Join-Path $EvidenceDir ('round-{0:d3}.png' -f $frameIndex)
+            if([IO.File]::Exists($savePath)){$savePath=Join-Path $EvidenceDir "$([guid]::NewGuid()).png"}
         }
         if ($StageProbe) {
             $probeOut = & $StageProbe
@@ -704,10 +758,19 @@ function Start-StarRailAutoEnter {
             $judgeHit = if ($probeOut -is [string]) { $null } else { [string]$probeOut.JudgeHit }
         }
         else {
+            $newFrame=$savePath -and !(Test-Path -LiteralPath $savePath)
             $stage = Get-StarRailLoginStage -SaveFramePath $savePath
+            if($newFrame -and $uidOk -and $stage -notin @('NoGame','ForegroundLost','InWorld') -and
+                (Test-CruiseExpirySample $w $savePath $OwnerId $OwnerTicks $TargetUid)){throw 'account_login_expired'}
+            if($stage -eq 'InWorld' -and !(Test-StarRailFrameOwner $w (Get-StarRailWindow) $OwnerId $OwnerTicks)){$stage='ForegroundLost'}
             $judgeHit = if ($script:LastStageMetrics) { [string]$script:LastStageMetrics.JudgeHit } else { $null }
         }
 
+        if($stage -in @('ForegroundLost','NoGame') -or !$uidOk -or !$geo.Ok -or !$wFg -or !$wVis){
+            $judgeStreak=0
+            $lastJudge=$null
+            if($stage -eq 'ForegroundLost'){Start-Sleep -Seconds $IntervalSeconds;continue}
+        }
         $metrics = $script:LastStageMetrics
         $stageLog.Add(("{0} round={1} stage={2} judge={3} uid={4} uidOk={5} geo=({6}x{7} 16:9={8} >=1080p={9}) fg={10} vis={11} winAge={12}s ready={13} clicks={14}" -f
             (Get-Date).ToString('HH:mm:ss'), $frameIndex, $stage, $judgeHit, $liveUid, $uidOk,
@@ -734,11 +797,11 @@ function Start-StarRailAutoEnter {
         # 账号密码登录页：自动流程永远不可能成功（绝不输入账号密码），立刻停止并返回原因。
         if ($stage -eq 'LoginForm') {
             $diag = $script:LastDiagPath
-            $stageLog.Add("$([DateTime]::Now.ToString('HH:mm:ss')) LoginForm=像素判定(未OCR) 需看图确认 诊断图=$diag")
+            $stageLog.Add("$([DateTime]::Now.ToString('HH:mm:ss')) LoginForm=像素判定(无明确过期证据) 需看图确认 诊断图=$diag")
             return [pscustomobject]@{
                 Success = $false; FinalUid = $liveUid; Stage = $stage; Clicks = $clicks
                 ElapsedSeconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
-                Message = '识别为账号密码登录页（像素判定，未OCR；需截图确认）。自动流程在此立即停止，绝不输入账号密码。' +
+                Message = '识别为账号密码登录页（像素判定，无明确过期证据；需截图确认）。自动流程在此立即停止，绝不输入账号密码。' +
                           '请人工查看取证图：若确为登录页 → 在游戏里手动登录该账号并正常退出，再重新捕获凭证；' +
                           '若画面不是登录页 → 属识别误判，请保留调试图像以修正判据。'
                 Trace = $stageLog; InWorldConfirmed = $false; ConfirmedJudge = $null
@@ -835,7 +898,7 @@ function Start-StarRailAutoEnter {
                     if ($ClickProbe) { & $ClickProbe $script:DefaultCoords.GatePageDoor.X $script:DefaultCoords.GatePageDoor.Y }
                     else { [void](Invoke-GatePageDoor) }
                 }
-                $clicks++
+                if($script:SentInput){$clicks++}
                 Start-Sleep -Seconds 3
                 continue
             }
@@ -867,12 +930,12 @@ function Start-StarRailAutoEnter {
             $sameStageCount = 0
         }
 
-        # 切前台失败也照样尝试点击（点空无害），只是记一条（范本教训：不要跳过本轮）
+        # 失焦时跳过本轮，避免向其他窗口输入。
         $fgOk = $false
         if (-not $offline) {
             try { $fgOk = Set-StarRailForeground -MaxAttempts 4 -DelayMs 350 }
             catch { Write-Verbose "切前台异常：$($_.Exception.Message)" }
-            if (-not $fgOk) { Write-Verbose '未能在本轮切到前台，仍尝试点击（点击失败无害）' }
+            if (-not $fgOk) { Start-Sleep -Seconds $IntervalSeconds; continue }
         }
 
         switch ($stage) {
@@ -914,7 +977,7 @@ function Start-StarRailAutoEnter {
                 }
             }
         }
-        $clicks++
+        if($script:SentInput){$clicks++}
 
         Start-Sleep -Seconds $IntervalSeconds
     }
@@ -930,7 +993,10 @@ function Start-StarRailAutoEnter {
         $finalStage = if ($probeOut -is [string]) { $probeOut } else { [string]$probeOut.Stage }
     }
     else {
-        $finalStage = Get-StarRailLoginStage
+        $finalPath=if($EvidenceDir){Join-Path $EvidenceDir "final-$([guid]::NewGuid()).png"}
+        $finalStage = Get-StarRailLoginStage -SaveFramePath $finalPath
+        if($finalPath -and $uidOk -and $finalStage -notin @('NoGame','ForegroundLost','InWorld') -and
+            (Test-CruiseExpirySample $w $finalPath $OwnerId $OwnerTicks $TargetUid)){throw 'account_login_expired'}
     }
     # 注：超时收尾不接受「最后一帧命中」——新写①要求连续 ConfirmSamples 次，
     # 未凑满即视为未达 InWorld（范本没有这条，需求硬性要求）。
@@ -963,16 +1029,24 @@ function Send-StarRailEsc {
     $w = Get-StarRailWindow
     if (-not $w) { throw '星铁未运行。' }
     $ok = Set-StarRailForeground -MaxAttempts 4 -DelayMs 300
-    if (-not $ok) { Write-Warning '未能切到前台，Esc 可能无效' }
+    if (-not $ok) { return }
     # keybd_event: ESC = 0x1B
     [StarRailClick.Native]::mouse_event(0, 0, 0, 0, [UIntPtr]::Zero)  # no-op 保持 Native 引用
     Add-Type -Namespace StarRailClick -Name Keybd -MemberDefinition @'
 [DllImport("user32.dll")]
 public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 '@ -ErrorAction SilentlyContinue
+    $expected=Get-Variable -Name OwnerId -ValueOnly -ErrorAction SilentlyContinue
+    if ($expected) {
+        if($w.ProcessId -ne $expected){return}
+        $launch=[Diagnostics.Process]::GetProcessById($expected)
+        try {if ($launch.StartTime.ToUniversalTime().Ticks -ne $OwnerTicks){return}} finally {$launch.Dispose()}
+    }
+    if ([StarRailClick.Native]::GetForegroundWindow() -ne $w.Handle){return}
     [StarRailClick.Keybd]::keybd_event(0x1B, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 120
     [StarRailClick.Keybd]::keybd_event(0x1B, 0, 2, [UIntPtr]::Zero)  # KEYEVENTF_KEYUP
+    $script:SentInput=$true
 }
 #endregion
 
@@ -1106,10 +1180,14 @@ function Get-StarRailLoginStage {
             $bmp = New-Object System.Drawing.Bitmap($w.ClientWidth, $w.ClientHeight)
             $ownBmp = $true
             $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $cx=[int]($w.OriginX+$w.ClientWidth/2)
+            $cy=[int]($w.OriginY+$w.ClientHeight/2)
+            if(![StarRailClick.Native]::VisibleCenter($w.Handle,$cx,$cy)){return 'ForegroundLost'}
             $gfx.CopyFromScreen($w.OriginX, $w.OriginY, 0, 0,
                 (New-Object System.Drawing.Size($w.ClientWidth, $w.ClientHeight)))
         }
 
+        if($ownBmp -and ![StarRailClick.Native]::VisibleCenter($w.Handle,$cx,$cy)){return 'ForegroundLost'}
         # 采样帧取证另存（取证 PNG 不含任何账号凭证明文，只是游戏画面）
         if (-not [string]::IsNullOrEmpty($SaveFramePath)) {
             try {
@@ -1125,7 +1203,7 @@ function Get-StarRailLoginStage {
         $sy = if ($bmp.Height -gt 0) { $bmp.Height / 1080.0 } else { 1.0 }
 
         # ── 世界判据①：左下 UID 灰白文字 + 右延伸带空白 ──────────────────
-        # 星铁 UID「UID:100000002」实测 bbox=(40,1047)-(155,1058)，灰白色 max≈207；
+        # 星铁 UID「UID:165806047」实测 bbox=(40,1047)-(155,1058)，灰白色 max≈207；
         # 登录/加载页同位置是版本串「CNPRODWin4.7.0_...」一直延伸到 x≈470。
         # 因此「左带高 + 右带空」才是 UID 独有签名（实测表见函数说明）。
         $uidHit = 0; $uidN = 0

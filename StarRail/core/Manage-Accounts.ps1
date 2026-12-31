@@ -51,9 +51,9 @@
 .EXAMPLE
     .\core\Manage-Accounts.ps1 -Action List
 .EXAMPLE
-    .\core\Manage-Accounts.ps1 -Action Register -Snapshot out\srcreds\A_100000002.lkcred -Name 示例小号
+    .\core\Manage-Accounts.ps1 -Action Register -Snapshot out\srcreds\A_165806047.lkcred -Name 大湿小号
 .EXAMPLE
-    .\core\Manage-Accounts.ps1 -Action BindInstance -TargetUid 100000003 -M7aExe 'E:\March7thAssistant_AccountA\m7a.exe'
+    .\core\Manage-Accounts.ps1 -Action BindInstance -TargetUid 100200570 -M7aExe 'E:\March7thAssistant 林方超\March7thAssistant_full\m7a.exe'
 .EXAMPLE
     .\core\Manage-Accounts.ps1 -Action ListInstances -Json
 #>
@@ -61,7 +61,8 @@
 param(
     [Parameter(Mandatory)][ValidateSet('List', 'Register', 'Freshness', 'ScanUnregistered',
         'LatestSnapshot', 'UseLatestSnapshot',
-        'BindInstance', 'UnbindInstance', 'SetDefaultInstance', 'ClearDefaultInstance', 'ListInstances')][string] $Action,
+        'BindInstance', 'UnbindInstance', 'SetDefaultInstance', 'ClearDefaultInstance', 'ListInstances',
+        'Delete', 'SetEnabled')][string] $Action,
     [string] $Snapshot,
     [AllowEmptyString()][string] $Name = '',
     [string] $Server = 'cn',
@@ -71,6 +72,8 @@ param(
     [string] $M7aExe = '',
     [string] $M7aDataDir = '',
     [string] $M7aDisplayName = '',
+    [switch] $DeleteSnapshot,
+    [string] $Enabled = '',
     [string] $RegistryPath = '',
     [switch] $Json
 )
@@ -95,6 +98,11 @@ function Write-MaLog([string] $Message) {
 }
 
 function Get-OutDir { return (Join-Path (Join-Path $root 'out') 'srcreds') }
+
+function Assert-MaConfigChangeAllowed {
+    Import-Module (Join-Path $root 'lib\PhaseLock.psm1')
+    Assert-StarRailPhaseAllows -Operation ChangeConfig
+}
 
 function Convert-MaIsoUtc([object] $Text) {
     # ISO8601 UTC 串 / DateTime → DateTime(UTC)；解析失败返回 $null（「最新快照是否更新」比较用）
@@ -129,8 +137,9 @@ try {
                     $instText = if ($r.M7aBinding -eq '未绑定') { '未绑定' }
                                 elseif ([string]::IsNullOrWhiteSpace($r.M7aIssue)) { "$($r.M7aDisplayName)[$($r.M7aBinding)]" }
                                 else { "$($r.M7aDisplayName)[$($r.M7aBinding)/无效]" }
-                    Write-Host ("uid={0,-12} name={1,-12} snapshot={2,-24} capturedAtUtc={3,-26} age={4}h stale={5,-10} file={6,-5} status={7,-6} 小助手实例={8}" -f `
-                            $r.Uid, $r.Name, $r.Snapshot, $r.CapturedAtUtc, $ageText, $staleText, $existText, $r.Status, $instText)
+                    $enabledText = if ($r.Enabled) { '启用' } else { '禁用' }
+                    Write-Host ("uid={0,-12} name={1,-12} snapshot={2,-24} capturedAtUtc={3,-26} age={4}h stale={5,-10} file={6,-5} status={7,-6} enabled={8,-2} 小助手实例={9}" -f `
+                            $r.Uid, $r.Name, $r.Snapshot, $r.CapturedAtUtc, $ageText, $staleText, $existText, $r.Status, $enabledText, $instText)
                     if (-not [string]::IsNullOrWhiteSpace($r.M7aIssue)) {
                         Write-Host "    - 实例问题：$($r.M7aIssue)"
                     }
@@ -140,8 +149,7 @@ try {
         }
 
         'Register' {
-            Import-Module (Join-Path $root "lib\PhaseLock.psm1")
-            Assert-StarRailPhaseAllows -Operation ChangeConfig
+            Assert-MaConfigChangeAllowed
             if ([string]::IsNullOrWhiteSpace($Snapshot)) { throw 'Register 必须带 -Snapshot <已存在的 .lkcred 路径>' }
             # 只有显式给出的 -Name / -Server / -Note 才覆盖（不显式传绝不清空已有显示名）
             $regArgs = @{ SnapshotPath = $Snapshot }
@@ -164,6 +172,43 @@ try {
                 Write-Host "  capturedAtUtc = $($result.Entry.capturedAtUtc)（从快照信封读取，非手填）"
                 Write-Host "  note          = $($result.Entry.note)"
                 Write-Host "  清单          = $($result.RegistryPath)"
+            }
+        }
+
+        'Delete' {
+            Assert-MaConfigChangeAllowed
+            if ([string]::IsNullOrWhiteSpace($TargetUid)) { throw 'Delete 必须带 -TargetUid <纯数字UID>' }
+            $delRes = Remove-StarRailAccount -TargetUid $TargetUid -DeleteSnapshot:$DeleteSnapshot -RegistryPath $RegistryPath -OutDir (Get-OutDir)
+            $warnLog = if (-not [string]::IsNullOrWhiteSpace($delRes.snapshotWarning)) { " warn=$($delRes.snapshotWarning)" } else { '' }
+            Write-MaLog "删除账号：uid=$($delRes.uid) name=$($delRes.name) backup=$($delRes.backupPath) snapshotDeleted=$($delRes.snapshotDeleted)$warnLog"
+            if ($Json) {
+                Write-Output ($delRes | ConvertTo-Json -Depth 10 -Compress)
+            }
+            else {
+                Write-Host "已删除账号：uid=$($delRes.uid) name=$($delRes.name)"
+                if (-not [string]::IsNullOrWhiteSpace($delRes.backupPath)) { Write-Host "  备份      = $($delRes.backupPath)" }
+                if ($DeleteSnapshot) {
+                    Write-Host "  快照删除  = $(if ($delRes.snapshotDeleted) { "已删除 $($delRes.snapshot)" } else { '未删除' })"
+                    if (-not [string]::IsNullOrWhiteSpace($delRes.snapshotWarning)) { Write-Host "  提示      = $($delRes.snapshotWarning)" }
+                }
+            }
+        }
+
+        'SetEnabled' {
+            Assert-MaConfigChangeAllowed
+            if ([string]::IsNullOrWhiteSpace($TargetUid)) { throw 'SetEnabled 必须带 -TargetUid <纯数字UID>' }
+            $enabledText = $Enabled.Trim().ToLowerInvariant()
+            if ($enabledText -in @('true', '1')) { $enabledBool = $true }
+            elseif ($enabledText -in @('false', '0')) { $enabledBool = $false }
+            else { throw "SetEnabled 必须带有效的 -Enabled 参数（true/false/1/0），实收：'$Enabled'" }
+            $setRes = Set-StarRailAccountEnabled -TargetUid $TargetUid -Enabled $enabledBool -RegistryPath $RegistryPath
+            Write-MaLog "设置账号启用状态：uid=$($setRes.uid) name=$($setRes.name) enabled=$($setRes.enabled) backup=$($setRes.backupPath)"
+            if ($Json) {
+                Write-Output ($setRes | ConvertTo-Json -Depth 10 -Compress)
+            }
+            else {
+                Write-Host "已更新账号启用状态：uid=$($setRes.uid) name=$($setRes.name) enabled=$(if ($setRes.enabled) { '启用' } else { '禁用' })"
+                if (-not [string]::IsNullOrWhiteSpace($setRes.backupPath)) { Write-Host "  备份      = $($setRes.backupPath)" }
             }
         }
 
@@ -253,6 +298,7 @@ try {
         }
 
         'UseLatestSnapshot' {
+            Assert-MaConfigChangeAllowed
             $scopeText = if (-not [string]::IsNullOrWhiteSpace($TargetUid)) { "账号 $TargetUid" } else { '全部账号' }
             Write-MaLog "清单指向最新快照：registry=$RegistryPath outDir=$(Get-OutDir) 范围=$scopeText"
             if (-not [string]::IsNullOrWhiteSpace($TargetUid)) {
@@ -284,6 +330,7 @@ try {
         }
 
         'BindInstance' {
+            Assert-MaConfigChangeAllowed
             if ([string]::IsNullOrWhiteSpace($TargetUid)) { throw 'BindInstance 必须带 -TargetUid <纯数字UID>' }
             if ([string]::IsNullOrWhiteSpace($M7aExe)) { throw 'BindInstance 必须带 -M7aExe <m7a.exe 绝对路径>' }
             $binding = @{ exe = $M7aExe; installDir = ''; dataDir = $M7aDataDir; displayName = $M7aDisplayName }
@@ -304,6 +351,7 @@ try {
         }
 
         'UnbindInstance' {
+            Assert-MaConfigChangeAllowed
             if ([string]::IsNullOrWhiteSpace($TargetUid)) { throw 'UnbindInstance 必须带 -TargetUid <纯数字UID>' }
             $entry = Remove-StarRailAccountM7ABinding -TargetUid $TargetUid -RegistryPath $RegistryPath
             Write-MaLog "解除绑定：uid=$TargetUid"
@@ -316,6 +364,7 @@ try {
         }
 
         'SetDefaultInstance' {
+            Assert-MaConfigChangeAllowed
             if ([string]::IsNullOrWhiteSpace($M7aExe)) { throw 'SetDefaultInstance 必须带 -M7aExe <m7a.exe 绝对路径>' }
             $binding = @{ exe = $M7aExe; installDir = ''; dataDir = $M7aDataDir; displayName = $M7aDisplayName }
             $def = Set-StarRailDefaultM7ABinding -Binding $binding -RegistryPath $RegistryPath
@@ -329,6 +378,7 @@ try {
         }
 
         'ClearDefaultInstance' {
+            Assert-MaConfigChangeAllowed
             $null = Remove-StarRailDefaultM7ABinding -RegistryPath $RegistryPath
             Write-MaLog '清除全局默认实例'
             if ($Json) {

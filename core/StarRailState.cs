@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace GenshinMulti;
 
@@ -21,7 +22,10 @@ public sealed record StarRailBatchFilterResult(
     IReadOnlyList<StarRailIntervalBlock> SkippedInterval,
     string? LoginHistoryWarning,
     int GapMinutesMin,
-    int GapMinutesMax);
+    int GapMinutesMax)
+{
+    public IReadOnlyList<string> SkippedDisabled { get; init; } = Array.Empty<string>();
+}
 
 /// <summary>
 /// 崩坏：星穹铁道每日已完成状态（StarRail\out\state\yyyyMMdd.json）与登录间隔辅助工具。
@@ -156,6 +160,40 @@ public static class StarRailState
     }
 
     /// <summary>
+    /// 共享读取 StarRail\accounts.json 中 enabled == false 的 UID 集合。
+    /// 文件不存在、为空或解析失败时返回空集且不抛错。
+    /// </summary>
+    public static HashSet<string> ReadDisabledUids(string projectRoot)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var path = Path.Combine(projectRoot, "StarRail", "accounts.json");
+            if (!File.Exists(path)) return set;
+            var json = JsonFile.Read(path);
+            if (string.IsNullOrWhiteSpace(json)) return set;
+            var doc = JsonNode.Parse(
+                json,
+                new JsonNodeOptions { PropertyNameCaseInsensitive = true },
+                new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            if (doc?["accounts"] is not JsonArray accounts) return set;
+            foreach (var item in accounts)
+            {
+                if (item is not JsonObject obj) continue;
+                var uid = obj["uid"]?.ToString()?.Trim();
+                if (string.IsNullOrEmpty(uid)) continue;
+                if (obj["enabled"] is JsonValue val && val.TryGetValue<bool>(out var enabled) && !enabled)
+                    set.Add(uid);
+            }
+        }
+        catch
+        {
+            // 文件不存在或解析失败时返回空集，不阻断调用方
+        }
+        return set;
+    }
+
+    /// <summary>
     /// 按与原神一致的口径过滤星铁手动批跑账号：
     /// - forceToday：仅绕过「今天已跑过」，仍遵守同账号登录间隔与账号间随机等待；
     /// - skipGap（调试总开关）：同时绕过账号间随机等待、同账号登录间隔与「今天已跑过」。
@@ -168,6 +206,7 @@ public static class StarRailState
         bool forceToday,
         bool skipGap)
     {
+        var disabledSet = ReadDisabledUids(projectRoot);
         var ignoreToday = forceToday || skipGap;
         var doneSet = ignoreToday
             ? new HashSet<string>(StringComparer.Ordinal)
@@ -175,11 +214,14 @@ public static class StarRailState
 
         var candidates = new List<string>();
         var skippedToday = new List<string>();
+        var skippedDisabled = new List<string>();
         foreach (var raw in uids)
         {
             var uid = (raw ?? "").Trim();
             if (uid.Length == 0) continue;
-            if (!ignoreToday && doneSet.Contains(uid))
+            if (disabledSet.Contains(uid))
+                skippedDisabled.Add(uid);
+            else if (!ignoreToday && doneSet.Contains(uid))
                 skippedToday.Add(uid);
             else
                 candidates.Add(uid);
@@ -215,6 +257,9 @@ public static class StarRailState
             skippedInterval,
             loginHistoryWarning,
             gapMin,
-            gapMax);
+            gapMax)
+        {
+            SkippedDisabled = skippedDisabled,
+        };
     }
 }

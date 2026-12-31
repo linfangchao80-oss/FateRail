@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -39,8 +40,8 @@ public static class AccountEditor
                 Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
                 var temp=path+"."+tag+".tmp";
                 temps.Add(temp);
-                File.WriteAllText(temp,edit.After);
-                if(File.ReadAllText(path)!=edit.Before) throw new IOException("文件已被其他任务修改，请刷新后重试。");
+                File.WriteAllText(temp,edit.After,new UTF8Encoding(false));
+                if(JsonFile.Read(path)!=edit.Before) throw new IOException("文件已被其他任务修改，请刷新后重试。");
                 if(path==edit.Target)
                 {
                     File.Replace(temp,path,copy);
@@ -73,17 +74,23 @@ public static class AccountEditor
     {
         name=name.Trim();
         if(name.Length is 0 or >48 || name.Any(char.IsControl)) throw new InvalidOperationException("名称需填写 1 至 48 个字符。");
-        string file=Path.Combine(root,"accounts.json"), raw=File.ReadAllText(file);
-        var doc=Parse(raw);
-        var rows=doc["accounts"]!.AsArray();
-        var row=rows.SingleOrDefault(x=>x?["uid"]?.ToString()==uid);
-        if(row==null || (row["name"]?.ToString()??"")!=oldName || (row["note"]?.ToString()??"")!=oldNote)
-            throw new InvalidOperationException("账号信息已变动，请刷新后重试。");
-        if(name!=oldName && rows.Any(x=>x!=row && string.Equals(x?["name"]?.ToString(),name,StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("该名称已被其他账号使用。");
-        row["name"]=name;
-        row["note"]=note.Trim();
-        return Commit(root,[new(file,file,raw,doc.ToJsonString(WriteOptions))]);
+        string file=Path.Combine(root,"accounts.json");
+        string backup="";
+        JsonFile.Update(file, () =>
+        {
+            var raw=JsonFile.Read(file);
+            var doc=Parse(raw);
+            var rows=doc["accounts"]!.AsArray();
+            var row=rows.SingleOrDefault(x=>x?["uid"]?.ToString()==uid);
+            if(row==null || (row["name"]?.ToString()??"")!=oldName || (row["note"]?.ToString()??"")!=oldNote)
+                throw new InvalidOperationException("账号信息已变动，请刷新后重试。");
+            if(name!=oldName && rows.Any(x=>x!=row && string.Equals(x?["name"]?.ToString(),name,StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("该名称已被其他账号使用。");
+            row["name"]=name;
+            row["note"]=note.Trim();
+            backup=Commit(root,[new(file,file,raw,doc.ToJsonString(WriteOptions))]);
+        });
+        return backup;
     }
 
     public static string RenameGenshin(string root,string appDir,AccountConfig original,AccountConfig edited)

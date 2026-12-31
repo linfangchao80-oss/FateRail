@@ -9,6 +9,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.IO;
+using System.Threading;
 
 namespace GenshinMulti.App;
 public sealed partial class MainWindow
@@ -200,9 +201,22 @@ public sealed partial class MainWindow
             if(secure!=null)await secure.DisposeAsync();
         }
     }
+    internal async Task<WebDisposeResult> DisposeWebServersAsync()
+    {
+        var http = Interlocked.Exchange(ref webServer, null);
+        var https = Interlocked.Exchange(ref httpsServer, null);
+        var res = await ExitFlowCoordinator.DisposeServersWithBudgetAsync(http, https, TimeSpan.FromMilliseconds(1500));
+        if (http != null || https != null)
+            App.ReportEvent(new LogEvent(res.TimedOut ? "WARN" : "INFO", $"[退出] Web 服务释放耗时={res.ElapsedMs}ms，timedOut={res.TimedOut}"));
+        else
+            App.ReportEvent(new LogEvent("INFO", $"[退出] Web 服务释放耗时={res.ElapsedMs}ms，timedOut={res.TimedOut}（无活动监听）"));
+        if (!string.IsNullOrWhiteSpace(res.Error))
+            App.CrashLog("Web 服务退出释放", new InvalidOperationException(res.Error));
+        return res;
+    }
     private void ShowWeb()
     {
-        ScheduleTab.IsChecked=BotTab.IsChecked=VaultTab.IsChecked=false;WebTab.IsChecked=true;
+        SetGlobalNavSelected(GlobalWebItem);
         GlobalFrame.Visibility=BotFrame.Visibility=Visibility.Collapsed;
         WebViewHost.Visibility=Visibility.Visible;
         WebBody.Children.Clear();
@@ -234,7 +248,7 @@ public sealed partial class MainWindow
             var clearCert=new CheckBox{Content="应用时移除已保存的证书和私钥"};
             var feedback=Txt(webError);
             Button Browse(TextBox target,string extension){
-                var button=new Button{Content="浏览…",VerticalAlignment=VerticalAlignment.Bottom};
+                var button=new Button{Content="浏览…",VerticalAlignment=VerticalAlignment.Bottom,Style=(Style)Application.Current.Resources["AppSecondaryButtonStyle"]};
                 button.Click+=async(_,_)=>{
                     try{
                         var picker=new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
@@ -267,7 +281,7 @@ public sealed partial class MainWindow
                 domain.Text=details.Host;
                 return (encrypted,details.Host);
             }
-            var verify=new Button{Content="检查证书和私钥"};
+            var verify=new Button{Content="检查证书和私钥",Style=(Style)Application.Current.Resources["AppSecondaryButtonStyle"]};
             verify.Click+=async(_,_)=>{
                 verify.IsEnabled=false;
                 try{await PrepareCertificate(true);}
@@ -307,7 +321,7 @@ public sealed partial class MainWindow
                 address.Text=string.Join("\n",urls);
             }
             Info();
-            var apply=new Button{Content="应用 Web 设置",Style=(Style)Application.Current.Resources["AccentButtonStyle"]};
+            var apply=new Button{Content="应用 Web 设置",Style=(Style)Application.Current.Resources["AppPrimaryButtonStyle"]};
             apply.Click+=async(_,_)=>{
                 WebBody.IsHitTestVisible=false;apply.IsEnabled=copy.IsEnabled=false;
                 try{

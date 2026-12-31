@@ -30,7 +30,7 @@ internal static class SnapshotNameRules
 
     /// <summary>
     /// 新增账号快照名留空时的默认值（id、uid 非空与 uid 纯数字由调用方先行校验）：
-    /// 「{id}_{uid}」本身合法就保持旧默认（如 A_100000001），避免无必要变化；
+    /// 「{id}_{uid}」本身合法就保持旧默认（如 A_103654271），避免无必要变化；
     /// 否则（中文代号等）用稳定 ASCII 内部名「account_{uid}」——不随机、不转拼音、不改显示代号。
     /// 返回值仍需调用方过 <see cref="IsValid"/> 与 <see cref="FindDuplicate"/>：
     /// account_{uid} 与既有账号冲突时不静默加后缀，由唯一性校验提示用户手填合法唯一名称。

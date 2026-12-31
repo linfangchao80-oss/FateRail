@@ -1,15 +1,20 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using System.Threading.Tasks;
 using GenshinMulti.App.Services;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using StarRailHandoff.App;
 
 namespace GenshinMulti.App;
 
 public sealed partial class MainWindow
 {
+    private readonly ExitFlowCoordinator _exitFlow = new();
+    private bool _exitInProgress;
     private bool _trayEnabled;
     private bool _closeConfirming;
 
@@ -119,11 +124,17 @@ public sealed partial class MainWindow
             return;
         }
 
-        if (RunHost.Instance.IsBusy)
+        if (CurrentExitActiveKind() != ExitActiveKind.None)
         {
             args.Cancel = true;
             if (_closeConfirming) return;
+            if (_exitInProgress)
+            {
+                ReportExitWaiting("正在等待安全停止退出完成，请稍候…");
+                return;
+            }
             _closeConfirming = true;
+            _exitInProgress = true;
             _ = ConfirmExitWhileRunningAsync();
             return;
         }
@@ -135,53 +146,334 @@ public sealed partial class MainWindow
         App.ReportEvent(new LogEvent("INFO", "已最小化到托盘（双击托盘图标可恢复，右键可退出）"));
     }
 
-    /// <summary>运行中关窗/托盘退出：确认 → 取消 → 等当前任务收尾（最多 60 秒）→ 关闭。</summary>
+    private bool HasActiveStandaloneStarRailBatchOnDisk(out RunAllStateInfo? activeInfo)
+    {
+        var statePath = Path.Combine(App.ProjectRoot, "StarRail", "out", "full-run-ui", "state.json");
+        return RunAllStateFile.HasActiveBatchFile(
+            statePath,
+            ProbeProcessForExitCheck,
+            StarRailHandoff.App.RailPanel.RunLogHasEndMarker,
+            out activeInfo);
+    }
+
+    private static (bool Alive, DateTime? StartUtc) ProbeProcessForExitCheck(int pid)
+    {
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            if (p.HasExited) return (false, null);
+            DateTime? s = null;
+            try { s = p.StartTime.ToUniversalTime(); } catch { }
+            return (true, s);
+        }
+        catch { return (false, null); }
+    }
+
+    private ExitActiveKind CurrentExitActiveKind()
+    {
+        bool dualQueueRunning = _queueCoordinator?.IsRunning == true;
+        bool starRailStandaloneBatchActive =
+            (rail?.BatchActive == true && rail.QueueId == null) ||
+            (rail?.BatchActive != true && HasActiveStandaloneStarRailBatchOnDisk(out _));
+        bool singleTaskBusy = RunHost.Instance.IsBusy || RunHost.Instance.WaitCts != null || rail?.Running == true;
+        var kind = ExitFlowCoordinator.DetectActive(dualQueueRunning, starRailStandaloneBatchActive, singleTaskBusy);
+        if (kind == ExitActiveKind.None)
+            _exitFlow.ResetStopFlags();
+        return kind;
+    }
+
+    private static Brush ThemeBrushOr(string key, Windows.UI.Color fallback)
+        => Application.Current?.Resources.TryGetValue(key, out var obj) == true && obj is Brush b
+            ? b
+            : new SolidColorBrush(fallback);
+
+    private void ReportExitWaiting(string msg)
+    {
+        App.ReportEvent(new LogEvent("WARN", msg));
+        try
+        {
+            if (DispatcherQueue is not null)
+            {
+                SetStatus(msg, ThemeBrushOr("WarnBrush", Microsoft.UI.Colors.Orange));
+                UiDispatch.Post(DispatcherQueue, () => GameHint.Text = msg);
+            }
+        }
+        catch { }
+    }
+
+    private string DescribeDualQueueState(QueueLifecycleState state) => state switch
+    {
+        QueueLifecycleState.Pausing => "正在暂停收尾",
+        QueueLifecycleState.Paused => "已暂停",
+        QueueLifecycleState.WaitingGap => "账号间冷却等待中",
+        QueueLifecycleState.Preparing => "正在准备中",
+        QueueLifecycleState.Stopping => "正在停止收尾",
+        QueueLifecycleState.PostActionCountdown => "已完成并正在执行结束倒计时",
+        QueueLifecycleState.Running => "正在运行",
+        _ => "正在运行",
+    };
+
+    /// <summary>运行中关窗/托盘退出：按活动类型确认 → 安全停止/后台分离 → 等待收尾并清理 Web 服务 → 关闭。</summary>
     private async Task ConfirmExitWhileRunningAsync()
     {
         try
         {
-            ContentDialogResult answer;
-            try
+            var kind = CurrentExitActiveKind();
+            ExitExecutionResult? result = null;
+
+            switch (kind)
             {
-                var dlg = new ContentDialog
+                case ExitActiveKind.None:
+                    _reallyExit = true;
+                    ExitNow();
+                    return;
+
+                case ExitActiveKind.DualQueue:
                 {
-                    XamlRoot = RootGrid.XamlRoot,
-                    Title = "确认退出",
-                    Content = "原神任务正在执行中，确定退出？退出会先取消全部任务（含批次/定时等待）并优雅关闭游戏与 BetterGI。",
-                    PrimaryButtonText = "退出",
-                    CloseButtonText = "取消",
-                    DefaultButton = ContentDialogButton.Close,
-                };
-                answer = await dlg.ShowAsync();
+                    var capturedBatchDate = _queueCoordinator?.Snapshot.BatchDate ?? DateTime.Today;
+                    bool confirmed;
+                    try
+                    {
+                        if (RootGrid.XamlRoot is null || !AppWindow.IsVisible)
+                            throw new InvalidOperationException("窗口不可见或 XamlRoot 不可用，无法显示退出确认框");
+                        var stateText = DescribeDualQueueState(_queueCoordinator?.Snapshot.State ?? QueueLifecycleState.Running);
+                        var dlg = new ContentDialog
+                        {
+                            XamlRoot = RootGrid.XamlRoot,
+                            Title = "确认退出",
+                            Content = $"双游队列当前{stateText}，确定安全停止并退出？退出会先发送停止信号，等待当前步骤安全收尾并确认账本清零后再关闭界面（不会强杀游戏）。",
+                            PrimaryButtonText = "安全停止并退出",
+                            CloseButtonText = "取消",
+                            DefaultButton = ContentDialogButton.Close,
+                        };
+                        App.ApplyDialogTheme(dlg);
+                        var answer = await dlg.ShowAsync();
+                        confirmed = answer == ContentDialogResult.Primary;
+                    }
+                    catch (Exception ex)
+                    {
+                        App.CrashLog("双游队列退出确认框无法显示（按确认安全停止并退出处理）", ex);
+                        App.ReportEvent(new LogEvent("WARN", "退出确认框无法显示，按确认安全停止并退出处理"));
+                        confirmed = true;
+                    }
+
+                    if (confirmed)
+                        ReportExitWaiting("正在安全停止双游队列并等待当前任务结束…");
+
+                    result = await _exitFlow.HandleDualQueueExitAsync(
+                        confirmed: confirmed,
+                        requestDualStop: () =>
+                        {
+                            try { _ = _queueCoordinator?.RequestStop(); }
+                            catch (Exception ex) { App.ReportEvent(new LogEvent("WARN", $"[退出] 请求停止双游队列异常：{ex.Message}")); }
+                        },
+                        waitDualIdleAsync: async t =>
+                        {
+                            var task = _queueCoordinator?.WaitForIdleAsync() ?? Task.CompletedTask;
+                            return await Task.WhenAny(task, Task.Delay(t)) == task;
+                        },
+                        isLedgerActive: () => DayRun.Load(Root, capturedBatchDate).Active,
+                        disposeWebAsync: DisposeWebServersAsync,
+                        waitTimeout: TimeSpan.FromSeconds(60),
+                        reportWaiting: ReportExitWaiting);
+                    break;
+                }
+
+                case ExitActiveKind.StarRailStandaloneBatch:
+                {
+                    var railRef = rail;
+                    RunAllStateInfo? diskActiveInfo = null;
+                    if (railRef?.BatchActive != true)
+                        HasActiveStandaloneStarRailBatchOnDisk(out diskActiveInfo);
+
+                    ExitPromptChoice choice;
+                    try
+                    {
+                        if (RootGrid.XamlRoot is null || !AppWindow.IsVisible)
+                            throw new InvalidOperationException("窗口不可见或 XamlRoot 不可用，无法显示星铁独立批跑退出确认框");
+                        var dlg = new ContentDialog
+                        {
+                            XamlRoot = RootGrid.XamlRoot,
+                            Title = "星铁独立批跑正在运行",
+                            Content = "检测到星穹铁道独立批跑正在进行中。您希望如何退出？\n· 仅关闭界面，后台继续：关闭助手窗口，批跑进程继续在后台运行，下次打开自动重连。\n· 安全停止并退出：写入停止信号并等待当前账号安全收尾后再退出（绝不强杀）。",
+                            PrimaryButtonText = "仅关闭界面，后台继续",
+                            SecondaryButtonText = "安全停止并退出",
+                            CloseButtonText = "取消退出",
+                            DefaultButton = ContentDialogButton.Close,
+                        };
+                        App.ApplyDialogTheme(dlg);
+                        var answer = await dlg.ShowAsync();
+                        choice = answer switch
+                        {
+                            ContentDialogResult.Primary => ExitPromptChoice.DetachBackgroundAndExit,
+                            ContentDialogResult.Secondary => ExitPromptChoice.StopAndExit,
+                            _ => ExitPromptChoice.Cancel,
+                        };
+                    }
+                    catch (Exception ex)
+                    {
+                        App.CrashLog("星铁独立批跑退出确认框无法显示（保守按仅关闭界面、后台继续处理）", ex);
+                        App.ReportEvent(new LogEvent("WARN", "星铁独立批跑退出确认框无法显示，保守按「仅关闭界面，后台继续」处理"));
+                        choice = ExitPromptChoice.DetachBackgroundAndExit;
+                    }
+
+                    if (choice == ExitPromptChoice.StopAndExit)
+                        ReportExitWaiting("正在安全停止星铁独立批跑并等待当前任务结束…");
+
+                    bool inMemoryStandalone = railRef != null && railRef.BatchActive && railRef.QueueId == null;
+                    result = await _exitFlow.HandleStarRailStandaloneExitAsync(
+                        choice: choice,
+                        requestRailStopOnce: () =>
+                        {
+                            if (inMemoryStandalone)
+                            {
+                                _ = railRef!.RequestStandaloneSafeStopOnceAsync();
+                                return;
+                            }
+                            var stopFile = diskActiveInfo?.StopFile;
+                            if (!string.IsNullOrWhiteSpace(stopFile))
+                            {
+                                try
+                                {
+                                    var dir = Path.GetDirectoryName(stopFile);
+                                    if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                                    File.WriteAllText(stopFile, "stop");
+                                    App.ReportEvent(new LogEvent("WARN", $"[退出] 已向后台独立批跑写入停止信号：{stopFile}"));
+                                }
+                                catch (Exception ex)
+                                {
+                                    App.ReportEvent(new LogEvent("WARN", $"[退出] 写入后台独立批跑停止信号失败：{ex.Message}"));
+                                }
+                            }
+                            else
+                            {
+                                App.ReportEvent(new LogEvent("WARN", "[退出] 未找到停止信号文件，无法发送安全停止信号，已保持进程运行，绝不强杀"));
+                            }
+                        },
+                        waitRailExitAsync: async t =>
+                        {
+                            if (inMemoryStandalone)
+                            {
+                                var task = railRef!.WaitForBatchExitAsync();
+                                return await Task.WhenAny(task, Task.Delay(t)) == task;
+                            }
+                            var sw = Stopwatch.StartNew();
+                            while (true)
+                            {
+                                if (!HasActiveStandaloneStarRailBatchOnDisk(out _)) return true;
+                                var remaining = t - sw.Elapsed;
+                                if (remaining <= TimeSpan.Zero) return !HasActiveStandaloneStarRailBatchOnDisk(out _);
+                                var step = remaining < TimeSpan.FromMilliseconds(250) ? remaining : TimeSpan.FromMilliseconds(250);
+                                await Task.Delay(step);
+                            }
+                        },
+                        disposeWebAsync: DisposeWebServersAsync,
+                        waitTimeout: TimeSpan.FromSeconds(60),
+                        reportWaiting: ReportExitWaiting);
+                    break;
+                }
+
+                case ExitActiveKind.SingleTask:
+                {
+                    bool confirmed;
+                    try
+                    {
+                        if (RootGrid.XamlRoot is null || !AppWindow.IsVisible)
+                            throw new InvalidOperationException("窗口不可见或 XamlRoot 不可用，无法显示退出确认框");
+                        var isGenshin = RunHost.Instance.IsBusy || RunHost.Instance.WaitCts != null;
+                        var dlg = new ContentDialog
+                        {
+                            XamlRoot = RootGrid.XamlRoot,
+                            Title = "确认退出",
+                            Content = isGenshin
+                                ? "原神任务正在执行中，确定退出？退出会先取消全部任务（含批次/定时等待）并优雅关闭游戏与 BetterGI。"
+                                : "星铁单次任务正在执行中，确定退出？退出会先等待当前任务安全收尾后再关闭界面（绝不强杀）。",
+                            PrimaryButtonText = "退出",
+                            CloseButtonText = "取消",
+                            DefaultButton = ContentDialogButton.Close,
+                        };
+                        App.ApplyDialogTheme(dlg);
+                        var answer = await dlg.ShowAsync();
+                        confirmed = answer == ContentDialogResult.Primary;
+                    }
+                    catch (Exception ex)
+                    {
+                        App.CrashLog("退出确认框无法显示（按确认安全停止处理）", ex);
+                        App.ReportEvent(new LogEvent("WARN", "退出确认框无法显示，按确认安全停止处理"));
+                        confirmed = true;
+                    }
+
+                    Task? pendingSingleTask = null;
+                    if (confirmed)
+                        ReportExitWaiting("退出前取消任务并等待当前账号收尾（最多 60 秒）…");
+
+                    result = await _exitFlow.HandleSingleTaskExitAsync(
+                        confirmed: confirmed,
+                        requestSingleStop: () =>
+                        {
+                            try
+                            {
+                                pendingSingleTask = RunHost.Instance.CancelAndWaitAsync();
+                            }
+                            catch (Exception ex)
+                            {
+                                App.ReportEvent(new LogEvent("WARN", $"[退出] 请求停止单次任务异常：{ex.Message}"));
+                            }
+                            if (rail is { Running: true, BatchActive: true, QueueId: null } standaloneRail)
+                                _ = standaloneRail.RequestStandaloneSafeStopOnceAsync();
+                        },
+                        waitSingleDoneAsync: async t =>
+                        {
+                            var sw = Stopwatch.StartNew();
+                            if (pendingSingleTask is not null && !pendingSingleTask.IsCompleted)
+                            {
+                                var remaining0 = t - sw.Elapsed;
+                                if (remaining0 <= TimeSpan.Zero) return false;
+                                if (await Task.WhenAny(pendingSingleTask, Task.Delay(remaining0)) != pendingSingleTask)
+                                    return false;
+                            }
+                            while (RunHost.Instance.IsBusy || RunHost.Instance.WaitCts is { IsCancellationRequested: false } || rail?.Running == true)
+                            {
+                                var remaining = t - sw.Elapsed;
+                                if (remaining <= TimeSpan.Zero) return false;
+                                var step = remaining < TimeSpan.FromMilliseconds(250) ? remaining : TimeSpan.FromMilliseconds(250);
+                                await Task.Delay(step);
+                            }
+                            return true;
+                        },
+                        disposeWebAsync: DisposeWebServersAsync,
+                        waitTimeout: TimeSpan.FromSeconds(60),
+                        reportWaiting: ReportExitWaiting);
+                    break;
+                }
             }
-            catch (Exception ex)
+
+            if (result is null || result.Kind == ExitOutcomeKind.Cancelled)
+                return;
+
+            if (result.Kind == ExitOutcomeKind.WaitingTimedOut)
+                return;
+
+            if (result.Kind == ExitOutcomeKind.ProceedToClose)
             {
-                // 确认框无法显示（窗口已隐藏到托盘 / XamlRoot 边界 / 线程问题）时绝不能
-                // 静默吞掉退出请求——用户已明确点了「退出」，视为确认并继续收尾。
-                App.CrashLog("退出确认框无法显示（按确认退出处理）", ex);
-                App.ReportEvent(new LogEvent("WARN", "退出确认框无法显示，按确认退出处理"));
-                answer = ContentDialogResult.Primary;
+                App.ReportEvent(new LogEvent(
+                    result.WebDisposeTimedOut ? "WARN" : "OK",
+                    $"安全停止收尾完成，准备退出：队列等待={result.QueueWaitMs}ms，Web清理={result.WebDisposeMs}ms (timedOut={result.WebDisposeTimedOut})"));
+                _reallyExit = true;
+                if (DispatcherQueue.HasThreadAccess)
+                    ExitNow();
+                else
+                    await UiDispatch.RunAsync(DispatcherQueue, ExitNow);
             }
-            _closeConfirming = false;
-            if (answer != ContentDialogResult.Primary) return;
-
-            App.ReportEvent(new LogEvent("WARN", "退出前取消任务并等待当前账号收尾（最多 60 秒）…"));
-            var pending = RunHost.Instance.CancelAndWaitAsync();
-            var finished = await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(60)));
-            if (finished != pending)
-                App.ReportEvent(new LogEvent("WARN", "等待 60 秒仍未结束，强制关闭界面（游戏可能仍在退出中）"));
-            else
-                App.ReportEvent(new LogEvent("OK", "任务已收尾，关闭界面"));
-
-            _reallyExit = true;
-            // ShowAsync / Task.WhenAny 之后续体在线程池线程，Close 必须回 UI 线程
-            // （否则 RPC_E_WRONG_THREAD，窗口永远关不掉）
-            await UiDispatch.RunAsync(DispatcherQueue, () => Close());
         }
         catch (Exception ex)
         {
-            _closeConfirming = false;
             App.CrashLog("运行中关窗确认", ex);
+        }
+        finally
+        {
+            _closeConfirming = false;
+            _exitInProgress = false;
         }
     }
 
@@ -205,27 +497,29 @@ public sealed partial class MainWindow
     private async Task TrayEmergencyStopCoreAsync()
     {
         if(_queueCoordinator.IsRunning)BothStop_Click(this,null!);
+        if (rail?.BatchActive == true && rail.QueueId == null)
+            _ = rail.RequestStandaloneSafeStopOnceAsync();
         if (RunHost.Instance.IsStopping)
         {
             App.ReportEvent(new LogEvent("WARN", "紧急停止：已在停止中，忽略重复请求"));
-            SetStatus("已在停止…", new SolidColorBrush(Microsoft.UI.Colors.Orange));
+            SetStatus("已在停止…", ThemeBrushOr("WarnBrush", Microsoft.UI.Colors.Orange));
             return;
         }
         SetStatus("紧急停止中：取消全部账号与等待，关闭游戏/BetterGI…",
-            new SolidColorBrush(Microsoft.UI.Colors.Orange));
+            ThemeBrushOr("WarnBrush", Microsoft.UI.Colors.Orange));
         try
         {
             // 统一入口：取消当前运行与 --scheduled 等待 → 优雅清理游戏/BGI（绝不 Kill）
             await RunHost.Instance.RequestStopAsync(alwaysCleanup: true);
             App.ReportEvent(new LogEvent("OK", "紧急停止完成：已取消全部账号与等待，并关闭游戏/BetterGI"));
-            SetStatus("已停止全部自动化并关闭游戏/BetterGI", new SolidColorBrush(Microsoft.UI.Colors.OrangeRed));
+            SetStatus("已停止全部自动化并关闭游戏/BetterGI", ThemeBrushOr("DangerBrush", Microsoft.UI.Colors.OrangeRed));
         }
         catch (Exception ex)
         {
             // RequestStopAsync 内部已兜底不抛；这里是 fire-and-forget 调用的最后防线，异常必须可见
             App.CrashLog("托盘·紧急停止", ex);
             App.ReportEvent(new LogEvent("FAIL", $"紧急停止失败：{ex.Message}"));
-            SetStatus("停止失败", new SolidColorBrush(Microsoft.UI.Colors.OrangeRed));
+            SetStatus("停止失败", ThemeBrushOr("DangerBrush", Microsoft.UI.Colors.OrangeRed));
         }
     }
 
@@ -246,13 +540,17 @@ public sealed partial class MainWindow
         // 若没有此行说明触发链仍未通（与退出收尾是否执行无关，便于定位）。
         App.ReportEvent(new LogEvent("STEP", "托盘：收到退出请求"));
         // 运行中退出复用「运行中关窗」确认逻辑（对齐旧 RequestExit）
-        if (RunHost.Instance.IsBusy)
+        if (CurrentExitActiveKind() != ExitActiveKind.None)
         {
-            if (!_closeConfirming)
+            if (_closeConfirming) return;
+            if (_exitInProgress)
             {
-                _closeConfirming = true;
-                _ = ConfirmExitWhileRunningAsync();
+                ReportExitWaiting("正在等待安全停止退出完成，请稍候…");
+                return;
             }
+            _closeConfirming = true;
+            _exitInProgress = true;
+            _ = ConfirmExitWhileRunningAsync();
             return;
         }
         // 阶段H（2026-12-10）：托盘退出统一走 ExitNow 收尾（Close→App.Exit→延迟兜底强退），

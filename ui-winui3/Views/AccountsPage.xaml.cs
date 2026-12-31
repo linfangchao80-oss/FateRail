@@ -37,6 +37,8 @@ public sealed partial class AccountsPage : Page
     private bool _executing;      // 单账号/批量执行流程互斥
     private bool _refreshing;
     private bool _bootstrapped;   // --acct-selftest / --acct-showdlg 只在首次导航触发一次
+    private bool _updatingPicks;
+    private HashSet<string>? _picks;
     private DispatcherQueueTimer? _elapsedTimer;
     private DateTime? _runStartedAt;
 
@@ -137,10 +139,37 @@ public sealed partial class AccountsPage : Page
                     a.RefreshDisplay();
                 }
 
-                _rows.Clear();
-                foreach (var a in _accounts)
-                    _rows.Add(new AccountRowVm(a, DispatcherQueue) { Note = _config.Accounts.FirstOrDefault(x=>x.Id==a.Id)?.Note ?? "" });
-                AccountList.ItemsSource = _rows;
+                if (_picks is null)
+                    _picks = result.StoredPicks;
+                var effectivePicks = GenshinPickStore.ResolveEffectivePicks(_picks, _config.Accounts);
+                if (_picks is null && _config.Accounts.Count > 0)
+                    _picks = new HashSet<string>(effectivePicks, StringComparer.Ordinal);
+
+                var selectedId = SelectedRow?.Id;
+                _updatingPicks = true;
+                try
+                {
+                    _rows.Clear();
+                    foreach (var a in _accounts)
+                    {
+                        var ac = _config.Accounts.FirstOrDefault(x => x.Id == a.Id);
+                        var isEnabled = ac?.Enabled ?? true;
+                        _rows.Add(new AccountRowVm(a, DispatcherQueue)
+                        {
+                            Note = ac?.Note ?? "",
+                            Enabled = isEnabled,
+                            IsPicked = isEnabled && effectivePicks.Contains(a.Id),
+                            CanPick = isEnabled && !_executing && !_refreshing,
+                        });
+                    }
+                    AccountList.ItemsSource = _rows;
+                    if (!string.IsNullOrEmpty(selectedId))
+                        AccountList.SelectedItem = _rows.FirstOrDefault(r => r.Id == selectedId);
+                }
+                finally
+                {
+                    _updatingPicks = false;
+                }
 
                 UpdatePills(result.Facts);
                 UpdateCredPill();
@@ -148,6 +177,7 @@ public sealed partial class AccountsPage : Page
 
                 var enabledCount = _config.Accounts.Count(a => a.Enabled);
                 TxtAccountCount.Text = $"共 {_accounts.Count} 个 · 启用 {enabledCount} 个";
+                UpdatePickControls(!_executing && !_refreshing);
             });
 
             foreach (var line in result.LogLines)
@@ -175,6 +205,7 @@ public sealed partial class AccountsPage : Page
         public EnvironmentFacts Facts { get; init; } = new();
         public ObservableCollection<AccountStatus> Accounts { get; init; } = new();
         public ScheduleTaskStatus Schedule { get; init; } = new();
+        public HashSet<string>? StoredPicks { get; init; }
         public List<string> LogLines { get; init; } = new();
     }
 
@@ -235,12 +266,14 @@ public sealed partial class AccountsPage : Page
         log.Add($"Test-GenshinGameRunning.Running = {facts.GameRunning}");
         log.Add($"快照: {snapshots.Count} 个，账号: {accounts.Count} 行");
 
+        var storedPicks = GenshinPickStore.TryLoad(root, msg => log.Add("[批跑勾选] " + msg));
         return new CollectResult
         {
             Config = config,
             Facts = facts,
             Accounts = accounts,
             Schedule = sched,
+            StoredPicks = storedPicks,
             LogLines = log,
         };
     }
@@ -333,12 +366,86 @@ public sealed partial class AccountsPage : Page
         foreach (var a in _accounts) a.RefreshDisplay();
     }
 
+    private void PickAll_Click(object sender, RoutedEventArgs e) => SetAllPicked(true);
+    private void PickNone_Click(object sender, RoutedEventArgs e) => SetAllPicked(false);
+
+    private void SetAllPicked(bool picked)
+    {
+        if (_updatingPicks || _executing || _refreshing) return;
+        _updatingPicks = true;
+        try
+        {
+            foreach (var row in _rows)
+                row.IsPicked = picked && row.Enabled;
+        }
+        finally
+        {
+            _updatingPicks = false;
+        }
+        CommitPicksFromRows();
+    }
+
+    private void RowPickCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_updatingPicks || _executing || _refreshing) return;
+        if (sender is CheckBox box && box.DataContext is AccountRowVm row)
+        {
+            if (!row.Enabled)
+            {
+                row.IsPicked = false;
+                return;
+            }
+            row.IsPicked = box.IsChecked == true;
+            CommitPicksFromRows();
+        }
+    }
+
+    private void CommitPicksFromRows()
+    {
+        _picks = _rows.Where(r => r.Enabled && r.IsPicked).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        try
+        {
+            GenshinPickStore.SaveAtomic(App.ProjectRoot, _picks);
+        }
+        catch (Exception ex)
+        {
+            App.ReportEvent(new LogEvent("WARN", $"[批跑勾选] 本地持久化失败（本次会话仍有效）：{ex.Message}"));
+        }
+        UpdatePickControls(!_executing && !_refreshing);
+    }
+
+    private void UpdatePickControls(bool interactive)
+    {
+        if (BtnRunAll is null) return;
+        var enabledCount = _rows.Count(r => r.Enabled);
+        var pickedCount = _rows.Count(r => r.Enabled && r.IsPicked);
+
+        foreach (var row in _rows)
+            row.CanPick = interactive && row.Enabled;
+
+        if (TxtPickCount is not null)
+            TxtPickCount.Text = enabledCount == 0 ? "无启用账号" : $"已选 {pickedCount} / {enabledCount} 个";
+        if (BtnPickAll is not null)
+            BtnPickAll.IsEnabled = interactive && enabledCount > 0 && pickedCount < enabledCount;
+        if (BtnPickNone is not null)
+            BtnPickNone.IsEnabled = interactive && pickedCount > 0;
+
+        BtnRunAll.IsEnabled = interactive && pickedCount > 0;
+        BtnRunAll.Content = _executing
+            ? "批量执行中…"
+            : pickedCount == 0
+                ? "请先勾选批跑账号"
+                : $"批量执行 ({pickedCount} 个账号)";
+        ToolTipService.SetToolTip(BtnRunAll, pickedCount == 0
+            ? "请先在账号列表首列勾选要批量执行的启用账号"
+            : $"仅执行当前已勾选的 {pickedCount} 个启用账号（不影响定时任务与双游联跑）");
+    }
+
     /// <summary>执行期间禁用工具栏（等价旧 SetButtonsEnabled）。</summary>
     private void SetButtonsEnabled(bool enabled)
     {
         if (BtnRefresh is null) return;
         BtnRefresh.IsEnabled = enabled;
-        BtnRunAll.IsEnabled = enabled;
         TglSkipGap.IsEnabled = enabled;
         TglForceToday.IsEnabled = enabled;
         TglSwitchOnly.IsEnabled = enabled;
@@ -354,6 +461,8 @@ public sealed partial class AccountsPage : Page
         BtnCaptureCred.IsEnabled = enabled && row is not null;
         BtnAccountOrder.IsEnabled = enabled;
         TxtSelectionHint.Visibility = row is null ? Visibility.Visible : Visibility.Collapsed;
+
+        UpdatePickControls(enabled);
     }
 
 }

@@ -16,23 +16,43 @@ public sealed partial class MainWindow : Window
     private StarRailHandoff.App.RailPanel? rail;
     private string genshinStatus="原神 · 就绪";
     private Brush? genshinDot;
+    internal ElementTheme CurrentElementTheme => RootGrid.RequestedTheme;
     internal void RefreshRailStatus(StarRailHandoff.App.RailPanel panel)
     {
         if (!ReferenceEquals(panel,rail) || RailHost.Visibility!=Visibility.Visible) return;
         TxtStatus.Text="星铁 · "+panel.CurrentState;
         StatusDot.Fill=(Brush)Application.Current.Resources[panel.Running ? "AccentBrush" : "SuccessBrush"];
     }
-    private void GlobalButton_Click(object sender,RoutedEventArgs e) => SetGlobal(GlobalShell.Visibility!=Visibility.Visible);
-    private void GlobalTab_Click(object sender,RoutedEventArgs e)
+    private bool _suppressGlobalNav;
+    private void SetGlobalNavSelected(NavigationViewItem target)
     {
-        if(ReferenceEquals(sender,VaultTab))ShowVault();else if(ReferenceEquals(sender,WebTab))ShowWeb();else SelectGlobalTab(ReferenceEquals(sender,BotTab));
+        if (GlobalNav == null || ReferenceEquals(GlobalNav.SelectedItem, target)) return;
+        _suppressGlobalNav = true;
+        try { GlobalNav.SelectedItem = target; }
+        finally { _suppressGlobalNav = false; }
+    }
+    private void GlobalButton_Click(object sender,RoutedEventArgs e) => SetGlobal(GlobalShell.Visibility!=Visibility.Visible);
+    private void GlobalNav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (_suppressGlobalNav || GlobalShell.Visibility != Visibility.Visible) return;
+        if (args.SelectedItem is not NavigationViewItem item || item.Tag is not string tag) return;
+        switch (tag)
+        {
+            case "vault": ShowVault(); break;
+            case "web": ShowWeb(); break;
+            case "bot": SelectGlobalTab(true); break;
+            default: SelectGlobalTab(false); break;
+        }
     }
     private void SelectGlobalTab(bool qq)
     {
-        VaultTab.IsChecked=WebTab.IsChecked=false;WebBody.Children.Clear();WebViewHost.Visibility=Visibility.Collapsed;
-        if(qq && BotFrame.Content==null)BotFrame.Navigate(typeof(Views.QqBotPage));
-        BotTab.IsChecked=qq;
-        ScheduleTab.IsChecked=!qq;
+        WebBody.Children.Clear();WebViewHost.Visibility=Visibility.Collapsed;
+        if(qq)
+        {
+            if(BotFrame.Content==null)BotFrame.Navigate(typeof(Views.QqBotPage));
+            else if(BotFrame.Content is Views.QqBotPage bot)bot.RefreshFromDiskIfIdle();
+        }
+        SetGlobalNavSelected(qq ? GlobalBotItem : GlobalScheduleItem);
         GlobalFrame.Visibility=qq?Visibility.Collapsed:Visibility.Visible;
         BotFrame.Visibility=qq?Visibility.Visible:Visibility.Collapsed;
     }
@@ -112,10 +132,9 @@ public sealed partial class MainWindow : Window
             AppWindow.Hide();
         }
 
-        ApplyBackdrop();          // 背景三级回退：Mica → Desktop Acrylic → XAML 渐变兜底
-        if(App.Light)
-            RootGrid.Background=new SolidColorBrush(Windows.UI.Color.FromArgb(255,242,246,252));
+        ApplyBackdrop();          // 背景三级回退：Mica → Desktop Acrylic → XAML 回退层
         ApplyCustomTitleBar();
+        InitThemeWatcher();
         ApplyWindowGeometry();     // 按工作区自适应 + DPI 感知：动态目标/最小尺寸、居中（见方法注释的算式）
         InitTray();
         GenshinTab.Click+=(_,_)=>HideCenter();

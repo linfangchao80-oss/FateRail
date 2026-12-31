@@ -293,14 +293,14 @@ public sealed partial class LogsPage : Page
             // 读 _rows 视图必须回 UI 线程（RunFuncAsync），避免与订阅线程的追加竞争
             var text = await UiDispatch.RunFuncAsync(DispatcherQueue, () => Task.FromResult(BuildText(_rows)));
             await System.IO.File.WriteAllTextAsync(file.Path, text);
-            await UiDispatch.RunAsync(DispatcherQueue,
+            UiDispatch.TryPost(DispatcherQueue, "日志导出成功提示",
                 () => AddRow(DateTime.Now.ToString("HH:mm:ss"), "OK",
                     $"已导出 {_rows.Count} 条日志到 {file.Path}"));
         }
         catch (Exception ex)
         {
             App.CrashLog("日志导出", ex);
-            await UiDispatch.RunAsync(DispatcherQueue,
+            UiDispatch.TryPost(DispatcherQueue, "日志导出失败提示",
                 () => AddRow(DateTime.Now.ToString("HH:mm:ss"), "WARN", $"导出失败：{ex.Message}"));
         }
     }

@@ -33,7 +33,7 @@ public sealed record BatchOptions(
     string LoginSource = "gui",
     IReadOnlyList<string>? AccountOrder = null,
     bool UseAccountOrder = false, DateTimeOffset? RetryLogin = null,
-    int? AccountTimeoutMinutes = null);
+    int? AccountTimeoutMinutes = null, bool VerifyCandidate = false);
 
 /// <summary>一批账号跑完后的汇总报告（序列化成 --run all 的 lastrun.json）。</summary>
 public sealed class BatchReport
@@ -489,7 +489,7 @@ public sealed class DailyRunner
                         skipBetterGi: options.SkipBetterGi,
                         forceLoginInterval: options.ForceLoginInterval,
                         loginSource: options.LoginSource, retryLogin: options.RetryLogin,
-                        bgiTimeoutMinutes: options.AccountTimeoutMinutes);
+                        bgiTimeoutMinutes: options.AccountTimeoutMinutes, verifyCandidate: options.VerifyCandidate);
                 }
                 catch (OperationCanceledException)
                 {

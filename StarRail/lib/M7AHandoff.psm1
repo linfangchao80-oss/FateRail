@@ -97,7 +97,7 @@ function Invoke-M7ANativeCommand {
     .DESCRIPTION
         * stdout/stderr 均按 UTF8 解码（不先设 [Console]::OutputEncoding 也不会乱码）；
         * -OnLine / -OnStdErrLine 逐行回调（只做展示，不做状态修改）；
-        * -TimeoutSeconds 到点**只触发一次 -OnTimeout 提示，绝不 kill 进程**，继续等它自然结束；
+        * 超时触发停止请求，限时等待后保留未确认标记，不强杀正式助手；
         * **输出管道滞留保护（2026-12-12 修复真实卡死）**：子进程（m7a.exe）启动的孙进程
           （游戏 StarRail.exe 等）会继承 stdout/stderr 管道的写端句柄，子进程退出后管道写端
           并不全部关闭，ReadLineAsync 永远等不到 EOF —— 旧实现只在 EOF 时 break，会永久卡死
@@ -132,7 +132,10 @@ function Invoke-M7ANativeCommand {
         [Parameter()][scriptblock] $OnTimeout,
         [Parameter()][double] $TimeoutSeconds = 0,
         [Parameter()][double] $ExitGraceSeconds = 5,
-        [Parameter()][int] $PollMs = 200
+        [Parameter()][int] $PollMs = 200,
+        [Parameter()][string] $ProgressDir = '',
+        [Parameter()][string] $WatchDir = '',
+        [switch] $BoundStopCommand
     )
 
     if (-not (Test-Path -LiteralPath $Exe)) {
@@ -152,7 +155,18 @@ function Invoke-M7ANativeCommand {
     $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
     $psi.CreateNoWindow = $true
 
+    if($ProgressDir){
+        if(!$WatchDir){$WatchDir=$ProgressDir}
+        $marker=Join-Path $WatchDir 'cruise-unconfirmed.stop'
+        if(Test-Path -LiteralPath $marker){
+            . (Join-Path $PSScriptRoot '../../lib/LoginGuard.ps1')
+            Assert-CruiseAssistantStopped $WatchDir
+        }
+    }
     $proc = [System.Diagnostics.Process]::Start($psi)
+    if($ProgressDir){try { if($env:CRUISE_OWNER_DIR -and $proc.Path -eq $Exe){
+        [IO.File]::WriteAllLines((Join-Path $env:CRUISE_OWNER_DIR "$($proc.Id).owner"),[string[]]@($proc.Id,$proc.StartTime.ToUniversalTime().Ticks,$proc.Path))
+    } }catch{ Write-Warning '无法确认助手进程归属' }}
     $stdout = [System.Collections.Generic.List[string]]::new()
     $stderrLines = [System.Collections.Generic.List[string]]::new()   # stderr 实时逐行暂存（2026-12-13）
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -168,8 +182,86 @@ function Invoke-M7ANativeCommand {
         # 在同一主循环里按同一 PollMs 节奏一起轮询、逐行实时回调（绝不 ReadToEndAsync 批量等）。
         $pendingErr = $proc.StandardError.ReadLineAsync()
         $stderrDone = $false       # stderr 已读到 EOF 或读取异常 → 不再轮询它
+        $progressOffset=0L
+        $progressFile=''
+        $nextCheck = 5
+        $runStart = [datetime]::UtcNow.AddSeconds(-1)
+        $recentSteps=[Collections.Generic.HashSet[string]]::new()
+    $lastAdvance=0
+    $idleSent=$false
+    $stopDeadline=[double]::PositiveInfinity
+    $battle=$false
+    $wins=0
+    if($ProgressDir -and $env:CRUISE_QUEUE_WATCH){
+        . (Join-Path $PSScriptRoot '../../lib/LoginGuard.ps1')
+    }
+    $idleMinutes=10
+    if($ProgressDir){
+        $config=Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'automation.json'
+        if(Test-Path -LiteralPath $config){
+            try {
+                $settings=[IO.File]::ReadAllText($config)|ConvertFrom-Json -AsHashtable
+                $limit=[int]$settings['RailIdle']
+                if($limit -ge 1 -and $limit -le 360){$idleMinutes=$limit}
+            } catch { Write-Warning '静默时限读取异常，采用 10 分钟' }
+        }
+    }
+        $sequence = 0
         $stderrEof = $false        # stderr 是否真正读到 EOF（$null）
         while ($true) {
+            # Only emit a counter, never the raw assistant log.
+            if ($ProgressDir -and $sw.Elapsed.TotalSeconds -ge $nextCheck) {
+                $nextCheck = $sw.Elapsed.TotalSeconds + 5
+                try {
+                    $recent = Get-ChildItem -LiteralPath $ProgressDir -Filter '*.log' -File -ErrorAction Stop |
+                        Where-Object CreationTimeUtc -ge $runStart | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+                    if ($recent) {
+                        if($recent.FullName -cne $progressFile -or $recent.Length -lt $progressOffset){$progressOffset=0L;$progressFile=$recent.FullName}
+                        $stream=[IO.File]::Open($progressFile,'Open','Read','ReadWrite, Delete')
+                        try {
+                            $stream.Position=$progressOffset
+                            $buffer=[byte[]]::new(65536)
+                            $read=$stream.Read($buffer,0,$buffer.Length)
+                            $end=[Array]::LastIndexOf($buffer,[byte]10)+1
+                            if(!$end -and $read -eq $buffer.Length){$progressOffset+=$read}
+                            $progressOffset+=$end
+                            $lines=[Text.Encoding]::UTF8.GetString($buffer,0,$end) -split "\n"
+                        } finally {$stream.Dispose()}
+                        foreach($lineText in $lines){
+                            if($lineText -match '重试|失败|错误|异常|等待|超时|retry|error|heartbeat' -or $lineText -notmatch '(开始执行|任务完成|开始任务|完成任务|进入副本|战斗结束|领取奖励|切换队伍|任务开始|开始战斗|完成战斗|执行任务).{0,80}'){continue}
+                            $signal=($Matches[0] -replace '(?:耗时|用时|剩余|elapsed|距离|坐标|进度[:：]|\d{1,2}:\d\d:\d\d|\d+(?:\.\d+)?%).*','').Trim()
+                    $newWin=$false
+                    if($signal){
+                        $signal=($signal -replace '第\s*\d+\s*(轮|次|回合)|(?:尝试|计数|序号|retry)\s*[:：#]?\s*\d+','').Trim()
+                        if($signal -match '^开始战斗'){$battle=$true}
+                        if($battle -and $signal -match '^(完成战斗|战斗结束)'){$battle=$false;$wins++;$newWin=$wins -le 30}
+                    }
+                    if ($signal -and ($newWin -or ($recentSteps.Count -lt 8192 -and $recentSteps.Add($signal)))) {
+                        $lastAdvance=$sw.Elapsed.TotalSeconds
+                        $sequence++
+                            Write-Host "[任务进展] $sequence"
+                        }
+                        }
+                    }
+                } catch { } # Observation must not interrupt stdout/stderr.
+            }
+            if ($ProgressDir -and $env:CRUISE_QUEUE_WATCH -and !(Test-CruiseHost $env:CRUISE_QUEUE_WATCH)){
+                Write-Warning '队列宿主已退出，助手接管静默保护，禁止切号'
+                $env:CRUISE_QUEUE_WATCH=$null
+            }
+            # The worker remains a fallback even when a hung host still owns its PID.
+            $hostGrace=if($env:CRUISE_QUEUE_WATCH){30}else{0}
+            if($idleSent -and !$proc.HasExited -and $sw.Elapsed.TotalSeconds -ge $stopDeadline){throw '助手未按时退出，禁止切号'}
+            if ($ProgressDir -and !$idleSent -and !$proc.HasExited -and
+                (($sw.Elapsed.TotalSeconds-$lastAdvance) -ge (($idleMinutes*60)+$hostGrace) -or
+                ($TimeoutSeconds -gt 0 -and $sw.Elapsed.TotalSeconds -ge $TimeoutSeconds))){
+                $stopDeadline=$sw.Elapsed.TotalSeconds+45
+                $idleSent=$true
+                Write-Host '[静默停止] 长时间无可识别进展，请检查登录状态、游戏画面或助手'
+                try {
+                    $null=Invoke-M7ANativeCommand -Exe $Exe -PrefixArgs $PrefixArgs -Arguments @('--control','current','stop') -BoundStopCommand -TimeoutSeconds 20
+                } catch { Write-Warning '未确认停止，保留现场' }
+            }
             $gotLine = $false
             try {
                 if ($pending.Wait($PollMs)) { $gotLine = $true }
@@ -179,12 +271,13 @@ function Invoke-M7ANativeCommand {
             }
             if ($gotLine) {
                 $line = $pending.Result
-                if ($null -eq $line) { $exitReason = 'EOF'; break }   # EOF
+                if ($null -eq $line) {
+                    if($ProgressDir -and !$proc.HasExited){Start-Sleep -Milliseconds $PollMs}
+                    else { $exitReason = 'EOF'; break }
+                } else {
                 $stdout.Add($line)
                 if ($null -ne $OnLine) { & $OnLine $line }
                 $pending = $proc.StandardOutput.ReadLineAsync()
-                if ($null -ne $exitObservedAt) {
-                    $exitObservedAt = $sw.Elapsed.TotalSeconds   # 又读到新行 → 「连续无新行」重新计时
                 }
             }
             # ── stderr 实时逐行（2026-12-13）：读到行立刻回调并马上发起下一次 ReadLineAsync() ──
@@ -234,16 +327,34 @@ function Invoke-M7ANativeCommand {
                     break
                 }
             }
-            # 超时「只提示、绝不 kill」：到点触发一次提示后继续等待自然结束
+            # 正式任务只请求停止，控制客户端单独限时。
             if (-not $timeoutNotified -and $TimeoutSeconds -gt 0 -and $sw.Elapsed.TotalSeconds -gt $TimeoutSeconds) {
+                if ($BoundStopCommand) {
+                    # Only the control client is ours. Never terminate the assistant from here.
+                    if (!$proc.HasExited) { $proc.Kill($false) }
+                    throw '停止客户端超时，请检查小助手状态'
+                }
+                if(!$ProgressDir){throw '助手查询超过时限'}
                 $timeoutNotified = $true
                 $timeoutElapsed = $sw.Elapsed.TotalSeconds
                 if ($null -ne $OnTimeout) { & $OnTimeout $timeoutElapsed }
             }
         }
     } finally {
-        # 绝不 Kill：无论超时与否都等进程自己退出
-        $proc.WaitForExit()
+        # stdout 提前结束也必须限制控制客户端的等待时间。正式助手沿用自然退出。
+        if ($BoundStopCommand) {
+            $left = [Math]::Max(0,[int](($TimeoutSeconds - $sw.Elapsed.TotalSeconds)*1000))
+            if (!$proc.WaitForExit($left)) {
+                $proc.Kill($false)
+                throw '停止客户端未按时退出'
+            }
+        } elseif(!$proc.HasExited -and !$proc.WaitForExit(1500)){
+            if($ProgressDir){
+                $residual=Join-Path $WatchDir 'cruise-unconfirmed.stop'
+                [IO.File]::WriteAllText($residual,"$($proc.Id):$($proc.StartTime.ToUniversalTime().Ticks)")
+            }
+            throw '未确认助手退出，保留现场并停止批次'
+        }
     }
     if ($null -ne $exitObservedAt) {
         $graceWaited = [math]::Round($sw.Elapsed.TotalSeconds - $exitObservedAt, 2)
@@ -254,7 +365,7 @@ function Invoke-M7ANativeCommand {
     # 绝不 ReadToEndAsync().Result 之类无超时阻塞 —— stderr 同样可能被孙进程（游戏）持有写端。
     # 注意：实时回调已在上面的主循环/本收尾循环里逐行做过，这里**绝不**再批量回调（防重复打印）。
     $errDrainSw = [System.Diagnostics.Stopwatch]::StartNew()
-    while (-not $stderrDone) {
+    while (-not $stderrDone -and $errDrainSw.Elapsed.TotalSeconds -lt $ExitGraceSeconds) {
         $gotErrNow = $false
         try {
             if ($pendingErr.Wait(0)) { $gotErrNow = $true }
@@ -302,7 +413,7 @@ function Invoke-M7ANativeCommand {
         StdOut                = $stdout
         StdErr                = $stderrText
         ElapsedSeconds        = [math]::Round($sw.Elapsed.TotalSeconds, 2)
-        TimeoutNotified       = $timeoutNotified
+        TimeoutNotified       = ($timeoutNotified -or $idleSent)
         TimeoutElapsedSeconds = [math]::Round($timeoutElapsed, 2)
         ExitReason            = $exitReason
         GraceWaitedSeconds    = $graceWaited
@@ -1055,8 +1166,8 @@ function ConvertFrom-M7ARunRecord {
         ExitCode       = Get-M7AJsonProp $rec 'exit_code' $null
         Reason         = [string](Get-M7AJsonProp $rec 'reason' '')
         ErrorText      = [string](Get-M7AJsonProp $rec 'error' '')
-        StartedAt      = [string]$startRaw
-        EndedAt        = [string]$endRaw
+        StartedAt      = $startRaw
+        EndedAt        = $endRaw
         DurationSeconds = $duration
         RunJsonPath    = $runJsonPath
         RunLogPath     = $logFile
@@ -1113,7 +1224,7 @@ function Stop-M7AHandoff {
         [Parameter()][AllowNull()][object] $Binding
     )
     $inv = Resolve-M7AInvocation -Binding $Binding -M7AExe $M7AExe -M7APrefixArgs $M7APrefixArgs
-    $r = Invoke-M7ANativeCommand -Exe $inv.Exe -PrefixArgs $inv.PrefixArgs -Arguments @('--control', 'current', 'stop') -TimeoutSeconds 60 `
+    $r = Invoke-M7ANativeCommand -Exe $inv.Exe -PrefixArgs $inv.PrefixArgs -Arguments @('--control', 'current', 'stop') -BoundStopCommand -TimeoutSeconds 20 `
         -OnLine ({ param($line) Write-Host ('[m7a] ' + $line) })
     return [pscustomobject]@{
         ExitCode = $r.ExitCode
@@ -1137,7 +1248,7 @@ function Test-M7ACredRenewalEligibility {
           * UID 校验未通过（-ExpectedUid 硬校验不过）→ 绝不续期（拒绝存盘）；
           * 小助手未完全退出（active_run 非空 或 gui_running=true）→ 绝不续期；
           * 退出码 0（SUCCESS）→ 续期（前提 UID 校验通过 + 小助手已完全退出）；
-          * SWITCH_LEAVE（切号离场，无交棒护栏失败记录）→ 续期（先续期、后切号）；
+          * 无有效交棒证据时拒绝自动续期；
           * 退出码 1（TASK_FAILED）→ 仍然续期（任务失败≠凭证失效），但 reason 与账号有关
             （account_* / stale_snapshot）→ 不续期；
           * 退出码 2（参数错误）/ 3 / 4 / 5 / 6 / 其它 → 一律不续期。
@@ -1192,10 +1303,7 @@ function Test-M7ACredRenewalEligibility {
     if ($VerdictCode -eq 'SUCCESS') {
         return [pscustomobject]@{ Renew = $true; Category = 'RENEW_OK'; Reason = '退出码 0（成功）且 UID 校验通过、小助手已完全退出 → 续期。' }
     }
-    # 4b) 切号离场（无交棒护栏失败记录）→ 续期（先续期、后切号）
-    if ($VerdictCode -eq 'SWITCH_LEAVE') {
-        return [pscustomobject]@{ Renew = $true; Category = 'RENEW_OK'; Reason = '切号离场（先续期、后切号，无交棒护栏失败记录）→ 续期当前账号新鲜凭证。' }
-    }
+    # 缺少交棒证据只允许用户手动捕获，禁止自动离场续期。
     # 5) 任务失败 → 续期（凭证仍应保持新鲜），但失败原因与账号有关则不续期
     if ($VerdictCode -eq 'TASK_FAILED') {
         if (Test-M7AAccountRelatedReason -Reason $Reason) {
@@ -1338,11 +1446,7 @@ function Get-M7ACredCaptureFailureCategory {
 function Get-M7ASwitchRenewalContext {
     <#
     .SYNOPSIS
-        「切下一个账号」入口的续期判定上下文：取 out\handoff-last-result.json 里**与当前 UID 匹配**的
-        最近一次交棒结论（VerdictCode/ExitCode/Reason）；没有匹配记录 → SWITCH_LEAVE（切号离场）。
-    .DESCRIPTION
-        护栏失败不续期（退出码 2 + account_*、3、4、5、6）在切号入口照样生效 —— 判定输入来自
-        最近一次交棒结论；没有交棒记录时按 SWITCH_LEAVE 续期（无护栏失败证据）。
+        仅允许本次游戏近期未处理的交棒记录进入完整复核。
     .OUTPUTS
         PSCustomObject：Context / VerdictCode / ExitCode / Reason
     #>
@@ -1353,25 +1457,20 @@ function Get-M7ASwitchRenewalContext {
         [Parameter()][string] $ResultPath
     )
     if ([string]::IsNullOrWhiteSpace($ResultPath)) { $ResultPath = Join-Path $script:M7AModuleRoot 'out\handoff-last-result.json' }
-    if (Test-Path -LiteralPath $ResultPath) {
-        try {
-            $r = Get-Content -LiteralPath $ResultPath -Raw -Encoding utf8 | ConvertFrom-Json
-            if ([string]$r.TargetUid -eq $CurrentUid -and -not [string]::IsNullOrWhiteSpace([string]$r.VerdictCode)) {
-                return [pscustomobject]@{
-                    Context    = "最近交棒结论 $($r.VerdictCode)（exit=$($r.ExitCode)）"
-                    VerdictCode = [string]$r.VerdictCode
-                    ExitCode   = [int]$r.ExitCode
-                    Reason     = [string]$r.Reason
-                }
-            }
-        } catch { }
-    }
-    return [pscustomobject]@{
-        Context     = 'SWITCH_LEAVE（无与当前 UID 匹配的交棒记录）'
-        VerdictCode = 'SWITCH_LEAVE'
-        ExitCode    = 0
-        Reason      = ''
-    }
+    $denied=[pscustomobject]@{Context='缺少本轮有效交棒证据';VerdictCode='UNVERIFIED';ExitCode=15;Reason='missing_proof'}
+    try {
+        $bytes=[IO.File]::ReadAllBytes($ResultPath)
+        $digest=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+        $r=[Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xfeff) | ConvertFrom-Json -ErrorAction Stop
+        $end=([datetimeoffset]$r.EndedAtUtc).UtcDateTime
+        $start=([datetimeoffset]$r.StartedAtUtc).UtcDateTime
+        if(!$r.RunToken -or $r.RenewalDisabled -or !$r.EntryDigest -or $end -lt [datetime]::UtcNow.AddMinutes(-10) -or $end -gt [datetime]::UtcNow.AddSeconds(2) -or
+           $start -gt $end -or $r.TargetUid -cne $CurrentUid -or $r.AccountUidInRecord -cne $CurrentUid -or
+           $r.RecordVerified -isnot [bool] -or !$r.RecordVerified -or !$r.TaskId -or $r.TaskName -cne $r.TaskId -or
+           $r.ExitCode -notin @(0,1) -or $r.VerdictCode -cne @('SUCCESS','TASK_FAILED')[[int]$r.ExitCode] -or
+           ($r.PSObject.Properties['CredentialStatus'] -and $r.CredentialStatus)){return $denied}
+        return [pscustomobject]@{Context='已核实交棒';ReportDigest=$digest;Token=$r.RunToken;Task=$r.TaskId;Start=$start;VerdictCode=$r.VerdictCode;ExitCode=[int]$r.ExitCode;Reason=$r.Reason}
+    } catch {return $denied}
 }
 
 function Invoke-M7ACredRenewal {
@@ -1421,6 +1520,7 @@ function Invoke-M7ACredRenewal {
         [Parameter()][switch] $AllBoundInstances,
         [Parameter()][AllowEmptyString()][string] $RegistryPath = '',
         [Parameter()][string] $OutDir,
+        [Parameter()][string] $ProofToken,
         [Parameter()][scriptblock] $CaptureImpl,
         [Parameter()][scriptblock] $GameRunningProbe
     )
@@ -1490,7 +1590,15 @@ function Invoke-M7ACredRenewal {
         if ($null -ne $CaptureImpl) {
             $snap = & $CaptureImpl @{ Name = $snapName; ExpectedUid = $ExpectedUid; OutDir = $OutDir; Force = $forceCapture }
         } else {
+            . (Join-Path $PSScriptRoot '../../lib/LoginGuard.ps1')
+            if($ProofToken -cnotmatch '^[a-f0-9]{32}$' -or ![IO.File]::Exists((Join-Path $script:M7AModuleRoot "out/renewal-claims/$ProofToken"))){throw '未确认交棒凭证处理权'}
+            Assert-CruiseReady (Split-Path $script:M7AModuleRoot) "R:$ExpectedUid"
+            $captureLock=Enter-CruiseIndexLock $OutDir $ExpectedUid
+            try {
+            Start-CruiseIndex $OutDir $ExpectedUid "$snapName.lkcred"
             $snap = New-StarRailCredSnapshot -Name $snapName -ExpectedUid $ExpectedUid -OutDir $OutDir -Scope Identity -Force:$forceCapture
+            Seal-CruiseIndex $OutDir $ExpectedUid "$snapName.lkcred"
+            } finally {$captureLock.Dispose()}
         }
         $base['SnapshotPath'] = [string](Get-M7AJsonProp $snap 'Path' '')
         $base['ValueCount'] = Get-M7AJsonProp $snap 'ValueCount' $null
@@ -1578,6 +1686,7 @@ function Invoke-M7AFinalRenewal {
         [Parameter()][string] $RegistryPath = '',
         [Parameter()][string] $OutDir,
         [Parameter()][string] $ResultPath,
+        [Parameter()][string] $ExpectedToken,
         [Parameter()][switch] $NoFinalRenewal,
         [Parameter()][scriptblock] $RenewImpl,
         [Parameter()][scriptblock] $GameRunningProbe,
@@ -1640,6 +1749,8 @@ function Invoke-M7AFinalRenewal {
             return [pscustomobject]$base
         }
         $r = Get-Content -LiteralPath $ResultPath -Raw -Encoding utf8 | ConvertFrom-Json
+        if(!$RenewImpl -and (!$ExpectedToken -or $r.RunToken -cne $ExpectedToken -or $r.RenewalDisabled)){throw '交棒实例不匹配'}
+        if ($r.RecordVerified -isnot [bool] -or !$r.RecordVerified -or $r.AccountUidInRecord -cne $LastAccountUid) {throw '交棒证据不完整'}
         $tUid = [string](Get-M7AJsonProp $r 'TargetUid' '')
         $verdictCode = [string](Get-M7AJsonProp $r 'VerdictCode' '')
         $verdictExit = Get-M7AJsonProp $r 'ExitCode' $null
@@ -1685,7 +1796,7 @@ function Invoke-M7AFinalRenewal {
             $renew = & $RenewImpl $callArgs
         }
         else {
-            $renew = Invoke-M7ACredRenewal @callArgs
+            $renew = Invoke-M7ACredRenewal @callArgs -ProofToken $ExpectedToken
         }
     }
     catch {
@@ -1716,6 +1827,19 @@ function Invoke-M7AFinalRenewal {
 
 #region ── 交棒主流程（第 2 段 ⑦⑧⑨ + 第 3 段 ⑩⑪）──────────────────────────
 
+function Test-CruiseRunRecord($Record,$Task,$Uid,$Code,[datetime]$From,[datetime]$To) {
+    if(!$Record -or !$Record.RunId -or $Record.TaskName -cne $Task -or
+       !$Record.AccountUid -or $Record.AccountUid -cne $Uid -or $null -eq $Record.ExitCode -or
+       $Record.ExitCode -ne $Code -or !$Record.RunLogPath -or !$Record.StartedAt -or !$Record.EndedAt){return $false}
+    try {
+        $start=([datetimeoffset]$Record.StartedAt).UtcDateTime
+        $end=([datetimeoffset]$Record.EndedAt).UtcDateTime
+        $log=Get-Item -LiteralPath $Record.RunLogPath -ErrorAction Stop
+        return $start -ge $From.AddSeconds(-1) -and $end -ge $start -and $end -le $To.AddSeconds(2) -and
+            $log.Length -gt 0 -and !$log.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -and
+            $log.LastWriteTimeUtc -ge $From.AddSeconds(-1) -and $log.LastWriteTimeUtc -le $To.AddSeconds(2)
+    } catch { return $false }
+}
 function Invoke-M7AHandoff {
     <#
     .SYNOPSIS
@@ -1770,7 +1894,12 @@ function Invoke-M7AHandoff {
 
     $startedAtUtc = [datetime]::UtcNow
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $entryFile=Join-Path $script:M7AModuleRoot 'out/enter-game-last-result.json'
+    $entryHash=if([IO.File]::Exists($entryFile)){(Get-FileHash -LiteralPath $entryFile -Algorithm SHA256).Hash}
     $result = [ordered]@{
+        RunToken=[guid]::NewGuid().ToString('N')
+        EntryDigest=$entryHash
+        RenewalDisabled=[bool]($NoCredRenewal -or $DryRun -or $DegradeFromInWorld)
         TaskId                     = $TaskId
         TaskName                   = ''
         TargetUid                  = $TargetUid
@@ -1806,6 +1935,7 @@ function Invoke-M7AHandoff {
         AccountSwitchLine          = ''
         AccountSwitchMethod        = ''
         AccountUidInRecord         = ''
+        RecordVerified             = $false
         InAccountFlowLineCount     = 0
         VerifyOnlyLineFound        = $false
         RegistryWritesDuringHandoff = $null
@@ -2004,12 +2134,14 @@ function Invoke-M7AHandoff {
         Write-Host '[交棒] 小助手运行期间会接管键盘鼠标并切到游戏前台；本软件不再弹任何抢焦点的对话框。'
 
         $t0 = [datetime]::UtcNow
+        $watchDir=[IO.Directory]::CreateDirectory((Join-Path $script:M7AModuleRoot 'out/assistant-watch')).FullName
+        $progressPath=if([string]::IsNullOrWhiteSpace($runsDir)){$watchDir}else{$runsDir}
         $run = Invoke-M7ANativeCommand -Exe $inv.Exe -PrefixArgs $inv.PrefixArgs -Arguments $argList `
-            -TimeoutSeconds ($TimeoutMinutes * 60) `
+            -ProgressDir $progressPath -WatchDir $watchDir -TimeoutSeconds ($TimeoutMinutes * 60) `
             -ExitGraceSeconds 5 `
             -OnLine ({ param($line) Write-Host ('[m7a] ' + $line) }) `
             -OnStdErrLine ({ param($line) Write-Host ('[m7a][err] ' + $line) }) `
-            -OnTimeout ({ param($elapsed) Write-Host ("[提示] 交棒已超过 {0:N1} 分钟超时上限：仅提示、绝不 kill 进程。用户可点「停止」走 m7a --control current stop。" -f ($elapsed / 60)) })
+            -OnTimeout ({ param($elapsed) Write-Host ("[提示] 交棒已超过 {0:N1} 分钟超时上限：已请求停止，未确认退出时保留现场。用户可点「停止」走 m7a --control current stop。" -f ($elapsed / 60)) })
         $t1 = [datetime]::UtcNow
 
         $result['ExitCode'] = $run.ExitCode
@@ -2028,6 +2160,7 @@ function Invoke-M7AHandoff {
         }
         $reasonText = ''; $errorText = ''
         if ($null -ne $record) {
+            $result['AccountUidInRecord'] = $record.AccountUid
             $result['TaskName'] = $record.TaskName
             $result['Status'] = $record.Status
             $result['Reason'] = $record.Reason
@@ -2077,7 +2210,7 @@ function Invoke-M7AHandoff {
                 -RecordAccountUid $record.AccountUid -TargetUid $TargetUid
             $result['AccountSwitchLineFound'] = $switchCheck.Found
             $result['AccountSwitchMethod'] = $switchMethod
-            $result['AccountUidInRecord'] = $record.AccountUid
+            $result['RecordVerified'] = Test-CruiseRunRecord $record $TaskId $TargetUid $run.ExitCode $t0 $t1
             $result['InAccountFlowLineCount'] = @($switchCheck.InAccountFlowLines).Count
             $result['VerifyOnlyLineFound'] = $switchCheck.VerifyOnlyLineFound
             if ($switchCheck.Found) {
@@ -2097,6 +2230,19 @@ function Invoke-M7AHandoff {
         $audit = Test-M7AHandoffAuditInterval -From $t0 -To $t1 -TargetUid $TargetUid
         $result['RegistryWritesDuringHandoff'] = $audit.Writes
         $result['AuditClean'] = $audit.IsClean
+        if(!$audit.IsClean -or $run.TimeoutNotified){$result['RecordVerified']=$false}
+        if($run.TimeoutNotified -and $result['VerdictCode'] -in @('SUCCESS','TASK_FAILED')){
+            $result['VerdictCode']='HANDOFF_OUTPUT_STALLED'
+            $result['Verdict']='助手执行超时或无进展，未确认任务完成'
+            $result['AbortNoRetry']=$true
+            $result['ManualInspection']=$true
+        }
+        if ($record -and $record.AccountUid -and $record.AccountUid -cne $TargetUid){
+            $result['VerdictCode']='ACCOUNT_SWITCH_DETECTED'
+            $result['Verdict']='运行记录账号不匹配，禁止继续切号'
+            $result['AbortNoRetry']=$true
+            $result['ManualInspection']=$true
+        }
         Write-Host ("[断言] 交棒区间注册表写入次数=$($audit.Writes)（必须 0）；审计干净=$($audit.IsClean)")
         if (-not $audit.ZeroWrites) {
             $result['VerdictCode'] = 'REGISTRY_WRITE_DETECTED'

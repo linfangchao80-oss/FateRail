@@ -14,9 +14,22 @@ out/
 logs/
 *.log
 
-# Credentials & local secrets
+# Credentials, state & local secrets
 *.lkcred
 vault.json
+login-holds.json
+login-holds.json.*
+login-holds.initialized
+*.txn
+*.index-txn
+*.pending
+*.damaged-*
+*.owner
+*.stop
+
+# Test fixtures & sandboxes
+FateRail-tests/
+worker-fixtures/
 
 # Runtime configs & personal account data
 accounts.json
@@ -29,6 +42,7 @@ last-status.txt
 schedule-lastrun.txt
 login-history.json
 plan-monitor.json
+selected-ids.json
 *.bin
 *.key
 *.pfx

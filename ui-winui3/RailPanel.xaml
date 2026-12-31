@@ -2,8 +2,14 @@
     x:Class="StarRailHandoff.App.RailPanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="using:StarRailHandoff.App"
-    RequestedTheme="Default">
+    xmlns:local="using:StarRailHandoff.App">
+
+    <UserControl.Resources>
+        <Style x:Key="RailCompactPillStyle" TargetType="Border" BasedOn="{StaticResource PillStyle}">
+            <Setter Property="Padding" Value="8,3" />
+        </Style>
+    </UserControl.Resources>
+
     <NavigationView x:Name="Sections" Background="Transparent" PaneDisplayMode="Left"
         IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="False"
         OpenPaneLength="196" IsPaneOpen="True">
@@ -17,358 +23,553 @@
             <NavigationViewItem x:Name="DetailsTab" Content="日志">
                 <NavigationViewItem.Icon><FontIcon Glyph="&#xE8A5;" /></NavigationViewItem.Icon>
             </NavigationViewItem>
+            <NavigationViewItem x:Name="SettingsTab" Content="星铁设置">
+                <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon>
+            </NavigationViewItem>
         </NavigationView.MenuItems>
 
         <Grid Margin="4,8,16,16" x:Name="Shell">
-            <!-- ===== 1. 星铁首页总览 ===== -->
+            <!-- ===== 1. 星铁首页总览（贴左自适应铺展，宽屏不留左侧大空位） ===== -->
             <ScrollViewer x:Name="HomeView" VerticalScrollBarVisibility="Auto">
-                <StackPanel Padding="24,12,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
-                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
-                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                            <TextBlock Text="首页总览" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
-                            <Border Style="{StaticResource VersionBadgeStyle}" VerticalAlignment="Center">
-                                <TextBlock Text="崩坏：星穹铁道" FontSize="12" FontWeight="SemiBold"
-                                           Foreground="{ThemeResource AppVersionBadgeTextBrush}" />
-                            </Border>
-                        </StackPanel>
-                        <TextBlock x:Name="Updated" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                   Style="{StaticResource CaptionStyle}" Text="正在读取清单…" TextTrimming="CharacterEllipsis" />
-                        <Button Grid.Column="2" Content="刷新" Click="AccountsRefreshButton_Click"
-                                Style="{StaticResource AppSecondaryButtonStyle}" />
-                    </Grid>
-
-                    <Border Style="{StaticResource CardStyle}">
-                        <StackPanel Spacing="12">
+                <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch">
+                        <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                             <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                <TextBlock Text="运行状态" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
-                                <Border Style="{StaticResource PillStyle}" Padding="10,3">
-                                    <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                                        <Ellipse x:Name="IdleDot" Width="8" Height="8" Fill="{ThemeResource AppSuccessBrush}" />
-                                        <ProgressRing x:Name="BusyRing" Width="14" Height="14" IsActive="False" />
-                                        <TextBlock x:Name="RunStateText" Text="空闲" Style="{StaticResource PillTextStyle}" />
-                                    </StackPanel>
+                                <TextBlock Text="首页总览" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
+                                <Border Style="{StaticResource VersionBadgeStyle}" VerticalAlignment="Center">
+                                    <TextBlock Text="崩坏：星穹铁道" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="{ThemeResource AppVersionBadgeTextBrush}" />
                                 </Border>
                             </StackPanel>
-                            <TextBlock Text="{Binding Text, ElementName=RunAllProgressText}" Style="{StaticResource CardBodyStyle}" />
-                            <Button Content="查看运行日志" Click="GoLogs" Style="{StaticResource AppSecondaryButtonStyle}" />
-                        </StackPanel>
-                    </Border>
+                            <TextBlock x:Name="Updated" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                       Style="{StaticResource CaptionStyle}" Text="正在读取清单…" TextTrimming="CharacterEllipsis" />
+                            <Button Grid.Column="2" Content="刷新" Click="AccountsRefreshButton_Click"
+                                    Style="{StaticResource AppSecondaryButtonStyle}" />
+                        </Grid>
 
-                    <Border Style="{StaticResource CardStyle}">
-                        <StackPanel Spacing="12">
-                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                <TextBlock Text="账号概况" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
-                                <Border Style="{StaticResource PillStyle}" Padding="10,3">
-                                    <TextBlock Text="{Binding Text, ElementName=PickCount}" Style="{StaticResource PillTextStyle}" />
-                                </Border>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="12">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <TextBlock Text="运行状态" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                                    <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                            <Ellipse x:Name="IdleDot" Width="8" Height="8" Fill="{ThemeResource AppSuccessBrush}" />
+                                            <ProgressRing x:Name="BusyRing" Width="14" Height="14" IsActive="False" />
+                                            <TextBlock x:Name="RunStateText" Text="空闲" Style="{StaticResource PillTextStyle}" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock Text="{Binding Text, ElementName=RunAllProgressText}" Style="{StaticResource CardBodyStyle}" />
+                                <Button Content="查看运行日志" Click="GoLogs" Style="{StaticResource AppSecondaryButtonStyle}" />
                             </StackPanel>
-                            <TextBlock x:Name="AccountSummary" Text="正在读取账号…" Style="{StaticResource CardBodyStyle}" />
-                            <Button Content="管理账号与运行任务" Click="GoRoster" Style="{StaticResource AppPrimaryButtonStyle}" />
-                        </StackPanel>
-                    </Border>
+                        </Border>
 
-                    <Border Style="{StaticResource CardStyle}">
-                        <StackPanel Spacing="10">
-                            <TextBlock Text="凭证健康度" Style="{StaticResource CardTitleStyle}" />
-                            <TextBlock x:Name="HealthSummary" Text="正在检查快照…" Style="{StaticResource CardBodyStyle}" />
-                        </StackPanel>
-                    </Border>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="12">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <TextBlock Text="账号概况" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                                    <Border Style="{StaticResource PillStyle}" Padding="10,3">
+                                        <TextBlock Text="{Binding Text, ElementName=PickCount}" Style="{StaticResource PillTextStyle}" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="AccountSummary" Text="正在读取账号…" Style="{StaticResource CardBodyStyle}" />
+                                <Button Content="管理账号与运行任务" Click="GoRoster" Style="{StaticResource AppPrimaryButtonStyle}" />
+                            </StackPanel>
+                        </Border>
 
-                    <Border Style="{StaticResource CardStyle}">
-                        <StackPanel Spacing="12">
-                            <TextBlock Text="定时任务" Style="{StaticResource CardTitleStyle}" />
-                            <TextBlock x:Name="PlanSummary" Style="{StaticResource CardBodyStyle}" />
-                            <Button Content="设置每日联跑" Click="GoSchedule" Style="{StaticResource AppSecondaryButtonStyle}" />
-                        </StackPanel>
-                    </Border>
-                </StackPanel>
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="凭证健康度" Style="{StaticResource CardTitleStyle}" />
+                                <TextBlock x:Name="HealthSummary" Text="正在检查快照…" Style="{StaticResource CardBodyStyle}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="定时任务" Style="{StaticResource CardTitleStyle}" />
+                                <TextBlock x:Name="PlanSummary" Style="{StaticResource CardBodyStyle}" />
+                                <Button Content="设置每日联跑" Click="GoSchedule" Style="{StaticResource AppSecondaryButtonStyle}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
             </ScrollViewer>
 
-            <!-- ===== 2. 星铁账号管理与运行区 ===== -->
-            <ScrollViewer x:Name="AccountView" Visibility="Collapsed" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto">
-                <StackPanel x:Name="Dashboard" MinWidth="640" MaxWidth="1120" Spacing="16" Padding="24,12,24,24" HorizontalAlignment="Stretch">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                        <TextBlock Text="账号管理" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
-                        <StackPanel Grid.Column="1" Spacing="8" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button x:Name="AddRailAccount" Content="新增账号" Click="AddRail_Click"
-                                    Style="{StaticResource AppPrimaryButtonStyle}" />
-                            <Button x:Name="EditRailAccount" Content="编辑账号" Click="EditRail_Click"
-                                    Style="{StaticResource AppSecondaryButtonStyle}"
-                                    ToolTipService.ToolTip="编辑名称和备注，保留原有 UID、凭证及小助手绑定" />
-                            <Button x:Name="CaptureRail" Content="捕获凭证" Click="CaptureRail_Click"
-                                    Style="{StaticResource AppSecondaryButtonStyle}" />
-                            <Button x:Name="UpdateCredButton" Content="更新凭证" Click="UpdateCredButton_Click"
-                                    Style="{StaticResource AppSecondaryButtonStyle}" />
-                            <Button Content="查看日志" Click="GoLogs"
-                                    Style="{StaticResource AppSecondaryButtonStyle}" />
+            <!-- ===== 2. 星铁账号管理与运行区（与原神 AccountsPage 同构：体检胶囊 + 工具栏 + 左竖向列表 + 右侧运行控制栏） ===== -->
+            <Grid x:Name="AccountView" Visibility="Collapsed" Padding="24,16,24,24" RowSpacing="14">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+
+                <!-- 顶部星铁状态体检胶囊条（与原神环境体检条逐项对齐） -->
+                <Border Grid.Row="0" Style="{StaticResource CardStyle}" Padding="16,12">
+                    <StackPanel Spacing="10">
+                        <StackPanel x:Name="RailPillsHeader" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <TextBlock Text="星铁体检" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                            <TextBlock Text="账号、快照与小助手状态" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
                         </StackPanel>
-                    </Grid>
-
-                    <InfoBar x:Name="AccountFeedback" IsOpen="False" IsClosable="True" />
-
-                    <Grid x:Name="Actions" ColumnDefinitions="*,416" RowDefinitions="Auto,Auto" ColumnSpacing="16">
-                        <!-- 单账号任务卡 -->
-                        <Border Style="{StaticResource CardStyle}">
-                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="12">
-                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
-                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <FontIcon Glyph="&#xE77B;" FontSize="16" Foreground="{ThemeResource AppAccentBrush}" />
-                                        <TextBlock Text="单账号任务" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="1" x:Name="InstanceText" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                               Text="小助手实例：—" TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionStyle}" />
-                                </Grid>
-
-                                <Grid Grid.Row="1" ColumnDefinitions="*,176" ColumnSpacing="12">
-                                    <StackPanel Grid.Column="0" Spacing="6">
-                                        <TextBlock Text="选择账号" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <ComboBox x:Name="AccountBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4"
-                                                  PlaceholderText="选择已登记账号…" SelectionChanged="AccountBox_SelectionChanged" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <TextBlock Text="目标 UID" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <TextBox x:Name="UidBox" MinHeight="32" CornerRadius="4"
-                                                 PlaceholderText="随账号填入或手动输入" TextChanged="UidBox_TextChanged" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <Grid Grid.Row="2" ColumnDefinitions="*,Auto,0.85*,96" ColumnSpacing="10">
-                                    <StackPanel Grid.Column="0" Spacing="6">
-                                        <TextBlock Text="凭证快照" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <ComboBox x:Name="SnapshotBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4" />
-                                    </StackPanel>
-                                    <Button x:Name="RefreshButton" Content="刷新" Click="RefreshButton_Click"
-                                            Style="{StaticResource AppSecondaryButtonStyle}"
-                                            VerticalAlignment="Bottom" Grid.Column="1" MinWidth="58" />
-                                    <StackPanel Grid.Column="2" Spacing="6">
-                                        <TextBlock Text="小助手任务 · 完整 / 单项" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <ComboBox x:Name="TaskBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4"
-                                                  PlaceholderText="请先选择账号" MaxDropDownHeight="460"
-                                                  SelectionChanged="TaskBox_SelectionChanged" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="3" Spacing="6">
-                                        <TextBlock Text="超时（分钟）" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <TextBox x:Name="TimeoutBox" Text="60" MinHeight="32" CornerRadius="4" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <TextBlock Grid.Row="3" x:Name="EntryNotice" MinHeight="20" VerticalAlignment="Center"
-                                           TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"
-                                           Text="仅进入游戏使用当前登录账号，可留空 UID，无需选择快照。" />
-
-                                <Grid Grid.Row="4" ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <Button x:Name="SwitchEnterButton" Content="切号进游戏" Click="SwitchEnterButton_Click"
-                                                Style="{StaticResource AppPrimaryButtonStyle}" />
-                                        <Button x:Name="HandoffButton" Content="运行小助手" Click="HandoffButton_Click"
-                                                Style="{StaticResource AppSecondaryButtonStyle}" />
-                                        <Button x:Name="EnterOnlyButton" Content="仅进入游戏" Click="EnterOnlyButton_Click"
-                                                Style="{StaticResource AppSecondaryButtonStyle}" />
-                                    </StackPanel>
-                                    <Button x:Name="StopButton" Content="停止" Click="StopButton_Click" IsEnabled="False"
-                                            Style="{StaticResource AppDangerButtonStyle}" Grid.Column="1" MinWidth="68" />
-                                </Grid>
-                            </Grid>
-                        </Border>
-
-                        <!-- 批量运行卡（与原神工具栏统一开关、重跑/跳过间隔及主按钮规格） -->
-                        <Border x:Name="Batch" Grid.Column="1" Style="{StaticResource CardStyle}">
-                            <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" RowSpacing="12">
-                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
-                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <FontIcon Glyph="&#xE716;" FontSize="16" Foreground="{ThemeResource AppAccentBrush}" />
-                                        <TextBlock Text="批量运行" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                    <Border Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                            Style="{StaticResource VersionBadgeStyle}">
-                                        <TextBlock x:Name="PickCount" Text="读取账号中…" FontSize="12" FontWeight="SemiBold"
-                                                   Foreground="{ThemeResource AppVersionBadgeTextBrush}" VerticalAlignment="Center" />
-                                    </Border>
-                                </Grid>
-
-                                <Grid Grid.Row="1" ColumnDefinitions="*,96" ColumnSpacing="12">
-                                    <StackPanel Grid.Column="0" Spacing="6">
-                                        <TextBlock x:Name="BatchLabel" Text="正在同步单项任务…" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <ComboBox x:Name="RunAllTaskBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4"
-                                                  PlaceholderText="选择要运行的任务" MaxDropDownHeight="460"
-                                                  SelectionChanged="RunAllTaskBox_SelectionChanged" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="1" Spacing="6">
-                                        <TextBlock Text="超时（分钟）" Style="{StaticResource SRFieldLabelTextStyle}" />
-                                        <TextBox x:Name="RunAllTimeoutBox" Text="60" MinHeight="32" CornerRadius="4" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <!-- 批量选项与调试开关区（与原神页跳过间隔/重跑今天严格统一视觉规范） -->
-                                <Border Grid.Row="2" Style="{StaticResource SubCardStyle}" Padding="12,8">
-                                    <StackPanel Spacing="8">
-                                        <StackPanel Orientation="Horizontal" Spacing="16">
-                                            <CheckBox x:Name="RunAllKeepGameBox" Content="跑完不关游戏" MinWidth="0" VerticalAlignment="Center" />
-                                            <CheckBox x:Name="RunAllNoFinalRenewalBox" Content="跳过最后的续期" MinWidth="0" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <ToggleButton x:Name="TglRailSkipGap" Content="跳过间隔"
-                                                          Style="{StaticResource AppToggleOptionStyle}"
-                                                          ToolTipService.ToolTip="跳过账号间隔（调试总开关）：勾选后本次星铁执行同时绕过三项限制：&#10;1) 账号之间的随机等待（沿用设置页随机间隔）→ 0&#10;2) 同一账号的最小登录间隔&#10;3) 「今天已跑过」的每日防重复&#10;正常日常请勿勾选。" />
-                                            <ToggleButton x:Name="TglRailForceToday" Content="重跑今天"
-                                                          Style="{StaticResource AppToggleOptionStyle}"
-                                                          ToolTipService.ToolTip="重跑今天已完成的星铁账号：忽略「今天已跑过」的每日防重复，今天已跑完的账号再次执行（仍遵守同账号登录间隔与账号间随机等待）。&#10;调试用，默认关闭；不影响定时任务的正常防重复。" />
-                                        </StackPanel>
+                        <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                      VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Border x:Name="PillRailTotal" Style="{StaticResource RailCompactPillStyle}"
+                                        ToolTipService.ToolTip="已登记星铁账号总数">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="DotRailTotal" Width="8" Height="8" Fill="{ThemeResource AppAccentBrush}" />
+                                        <TextBlock x:Name="TxtRailTotal" Text="账号 检测中…" Style="{StaticResource PillTextStyle}" />
                                     </StackPanel>
                                 </Border>
+                                <Border x:Name="PillRailCred" Style="{StaticResource RailCompactPillStyle}"
+                                        ToolTipService.ToolTip="星铁凭证快照健康度">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="DotRailCred" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                        <TextBlock x:Name="TxtRailCred" Text="快照 检测中…" Style="{StaticResource PillTextStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="PillRailM7a" Style="{StaticResource RailCompactPillStyle}"
+                                        ToolTipService.ToolTip="三月七小助手实例绑定状态">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="DotRailM7a" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                        <TextBlock x:Name="TxtRailM7a" Text="实例 检测中…" Style="{StaticResource PillTextStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="PillRailIdle" Style="{StaticResource RailCompactPillStyle}"
+                                        ToolTipService.ToolTip="三月七小助手进程空闲检测">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse x:Name="DotRailIdle" Width="8" Height="8" Fill="{ThemeResource TextFillColorTertiaryBrush}" />
+                                        <TextBlock x:Name="TxtRailIdle" Text="小助手 检测中…" Style="{StaticResource PillTextStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border x:Name="PillRailPick" Style="{StaticResource RailCompactPillStyle}"
+                                        ToolTipService.ToolTip="当前勾选参与批量运行的星铁账号数量">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Ellipse Width="8" Height="8" Fill="{ThemeResource AppAccentBrush}" />
+                                        <TextBlock x:Name="PickCount" Text="读取账号中…" Style="{StaticResource PillTextStyle}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
 
-                                <StackPanel Grid.Row="3" Spacing="8" VerticalAlignment="Center">
-                                    <TextBlock x:Name="RunAllProgressText" Text="暂无批量运行记录" Style="{StaticResource SRInfoValueTextStyle}" />
-                                    <ProgressBar x:Name="RunAllProgressBar" Minimum="0" Maximum="1" Value="0" Height="6"
-                                                 VerticalAlignment="Center" Foreground="{ThemeResource AppAccentBrush}" />
+                <!-- 中部统一操作工具栏（刷新 / 批量运行 / 批量任务与超时 / 调试开关 / 更多选项） -->
+                <Border Grid.Row="1" Style="{StaticResource ToolbarCardStyle}">
+                    <ScrollViewer HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                  VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                            <Button x:Name="RefreshButton" Content="刷新" Click="RefreshButton_Click"
+                                    Style="{StaticResource AppSecondaryButtonStyle}" />
+                            <Button x:Name="RunAllButton" Content="正在读取账号…" Click="RunAllButton_Click"
+                                    Style="{StaticResource AppPrimaryButtonStyle}" />
+                            <Border Width="1" Height="18" Margin="2,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center" />
+                            <ComboBox x:Name="RunAllTaskBox" MinWidth="132" MaxWidth="200" MinHeight="32" CornerRadius="4"
+                                      PlaceholderText="批量任务…" MaxDropDownHeight="460"
+                                      ToolTipService.ToolTip="批量运行的共同任务"
+                                      SelectionChanged="RunAllTaskBox_SelectionChanged" />
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                                        ToolTipService.ToolTip="批量单号超时（分钟，到点提示不强杀）">
+                                <TextBox x:Name="RunAllTimeoutBox" Text="60" Width="56" MinHeight="32" CornerRadius="4"
+                                         HorizontalContentAlignment="Center" />
+                                <TextBlock Text="分" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <Border Width="1" Height="18" Margin="2,0" Background="{ThemeResource DividerStrokeColorDefaultBrush}" VerticalAlignment="Center" />
+                            <ToggleButton x:Name="TglRailSkipGap" Content="跳过间隔"
+                                          Style="{StaticResource AppToggleOptionStyle}"
+                                          ToolTipService.ToolTip="跳过账号间隔（调试总开关）：勾选后本次星铁执行同时绕过三项限制：&#10;1) 账号之间的随机等待（沿用设置页随机间隔）→ 0&#10;2) 同一账号的最小登录间隔&#10;3) 「今天已跑过」的每日防重复&#10;正常日常请勿勾选。" />
+                            <ToggleButton x:Name="TglRailForceToday" Content="重跑今天"
+                                          Style="{StaticResource AppToggleOptionStyle}"
+                                          ToolTipService.ToolTip="重跑今天已完成的星铁账号：忽略「今天已跑过」的每日防重复，今天已跑完的账号再次执行（仍遵守同账号登录间隔与账号间随机等待）。&#10;调试用，默认关闭；不影响定时任务的正常防重复。" />
+                            <Button x:Name="BtnRailBatchOpts" Content="批跑选项" Style="{StaticResource AppSecondaryButtonStyle}"
+                                    ToolTipService.ToolTip="批量运行附加选项（跑完不关游戏 / 跳过最后续期）">
+                                <Button.Flyout>
+                                    <Flyout Placement="BottomEdgeAlignedRight">
+                                        <StackPanel Spacing="10" MinWidth="200">
+                                            <TextBlock Text="批量运行附加选项" Style="{StaticResource SettingRowTitleStyle}" />
+                                            <CheckBox x:Name="RunAllKeepGameBox" Content="跑完不关游戏" MinWidth="0" />
+                                            <CheckBox x:Name="RunAllNoFinalRenewalBox" Content="跳过最后的续期" MinWidth="0" />
+                                        </StackPanel>
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Border>
+
+                <!-- 反馈条（平时关闭零占位） -->
+                <InfoBar Grid.Row="2" x:Name="AccountFeedback" IsOpen="False" IsClosable="True" />
+
+                <!-- 主体双栏：左竖向账号列表（* 撑满）+ 右侧单号控制与运行状态栏（320px，窄窗沉底堆叠） -->
+                <Grid x:Name="AccountMainGrid" Grid.Row="3" ColumnSpacing="16" RowSpacing="14">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="RailSideColumn" Width="320" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- 左栏：星铁竖向账号列表（复用 AccountTable 名称以兼容冒烟验收） -->
+                    <Border x:Name="AccountTable" Grid.Row="0" Grid.Column="0" Style="{StaticResource CardStyle}">
+                        <Grid RowSpacing="10">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- 列表标题行：左「账号 + 计数 + 全选/清空」，右账号管理按钮 -->
+                            <Grid Grid.Row="0" ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="账号" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="TxtRailCount" Text="加载中…"
+                                               Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="PickAll" Content="全选" Click="PickAll_Click"
+                                            Style="{StaticResource AppCompactButtonStyle}" MinWidth="46" />
+                                    <Button x:Name="PickNone" Content="清空" Click="PickNone_Click"
+                                            Style="{StaticResource AppCompactButtonStyle}" MinWidth="46" />
                                 </StackPanel>
-
-                                <Button x:Name="RunAllButton" Content="正在读取账号…"
-                                        Click="RunAllButton_Click" Style="{StaticResource AppPrimaryButtonStyle}"
-                                        Grid.Row="4" HorizontalAlignment="Stretch" />
+                                <ScrollViewer Grid.Column="1" HorizontalAlignment="Right"
+                                              HorizontalScrollBarVisibility="Auto" HorizontalScrollMode="Auto"
+                                              VerticalScrollBarVisibility="Disabled" VerticalScrollMode="Disabled">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <Button x:Name="AddRailAccount" Content="新增账号" Click="AddRail_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button x:Name="EditRailAccount" Content="编辑账号" Click="EditRail_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}"
+                                                ToolTipService.ToolTip="编辑名称和备注，保留原有 UID、凭证及小助手绑定" />
+                                        <Button x:Name="DeleteRailAccount" Content="删除" Click="DeleteRailAccount_Click"
+                                                Style="{StaticResource AppDangerCompactButtonStyle}"
+                                                ToolTipService.ToolTip="删除当前选中的星铁账号（二次确认，默认保留快照）" />
+                                        <Button x:Name="ToggleRailAccount" Content="启用/禁用" Click="ToggleRailAccount_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}"
+                                                ToolTipService.ToolTip="启用或禁用当前选中的星铁账号（禁用后批跑、双游联跑、定时均跳过）" />
+                                        <Button x:Name="CaptureRail" Content="捕获凭证" Click="CaptureRail_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button x:Name="UpdateCredButton" Content="更新凭证" Click="UpdateCredButton_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button x:Name="BindInstanceButton" Content="绑定实例…" Click="BindInstanceButton_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button x:Name="UnbindInstanceButton" Content="解绑实例" Click="UnbindInstanceButton_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
+                                        <Button x:Name="RefreshInstancesButton" Content="实例总览" Click="RefreshInstancesButton_Click"
+                                                Style="{StaticResource AppCompactButtonStyle}"
+                                                ToolTipService.ToolTip="检查各小助手实例状态并输出到运行日志" />
+                                    </StackPanel>
+                                </ScrollViewer>
                             </Grid>
-                        </Border>
-                    </Grid>
 
-                    <!-- 批量账号清单表格 -->
-                    <Grid x:Name="AccountTable" MinHeight="276" Height="344">
-                        <ScrollViewer x:Name="RosterScroll" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
-                                      VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-                            <Border x:Name="Roster" MinWidth="916" Style="{StaticResource CardStyle}" Padding="16,14">
-                                <Grid RowSpacing="10">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="*" />
-                                    </Grid.RowDefinitions>
+                            <!-- 选中提示行（与原神页一致：未选中时提示，选中后收起让出高度） -->
+                            <TextBlock Grid.Row="1" x:Name="TxtRailSelectionHint"
+                                       Text="点击列表行选中账号进行操作；勾选最左列加入批量运行（按清单顺序执行）"
+                                       Style="{StaticResource CaptionStyle}" Margin="8,0,8,0" />
 
-                                    <Grid Grid.Row="0" ColumnSpacing="12">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                            <TextBlock Text="批量账号" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
-                                            <Button x:Name="PickAll" Content="全选" Click="PickAll_Click"
-                                                    Style="{StaticResource AppCompactButtonStyle}" MinWidth="54" />
-                                            <Button x:Name="PickNone" Content="清空" Click="PickNone_Click"
-                                                    Style="{StaticResource AppCompactButtonStyle}" MinWidth="54" />
-                                            <TextBlock Text="按清单顺序执行"
-                                                       Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                            <Button x:Name="AccountsRefreshButton" Content="刷新清单" Click="AccountsRefreshButton_Click"
-                                                    Style="{StaticResource AppCompactButtonStyle}" />
-                                            <Button x:Name="BindInstanceButton" Content="绑定实例…" Click="BindInstanceButton_Click"
-                                                    Style="{StaticResource AppCompactButtonStyle}" />
-                                            <Button x:Name="UnbindInstanceButton" Content="解绑实例" Click="UnbindInstanceButton_Click"
-                                                    Style="{StaticResource AppCompactButtonStyle}" />
-                                            <Button x:Name="RefreshInstancesButton" Content="刷新实例状态" Click="RefreshInstancesButton_Click"
-                                                    Style="{StaticResource AppCompactButtonStyle}" />
-                                        </StackPanel>
+                            <!-- 精简 6 列表头（与行模板逐列对应，告别 916px 横向滚动条） -->
+                            <Border Grid.Row="2" Style="{StaticResource TableHeaderStyle}" Padding="8,7">
+                                <Grid ColumnSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="32" />
+                                        <ColumnDefinition Width="1.65*" MinWidth="92" />
+                                        <ColumnDefinition Width="1.18*" MinWidth="82" />
+                                        <ColumnDefinition Width="1.22*" MinWidth="84" />
+                                        <ColumnDefinition Width="1.45*" MinWidth="100" />
+                                        <ColumnDefinition Width="2.15*" MinWidth="236" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="批" Style="{StaticResource SRTableHeaderTextStyle}"
+                                               HorizontalAlignment="Center" ToolTipService.ToolTip="勾选参与批量运行的账号" />
+                                    <TextBlock Grid.Column="1" Text="名称 / 备注" Style="{StaticResource SRTableHeaderTextStyle}"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="UID" Style="{StaticResource SRTableHeaderTextStyle}"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="凭证" Style="{StaticResource SRTableHeaderTextStyle}"
+                                               TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="快照状态与距今小时数（悬停各行看快照文件名与 UTC 时间）" />
+                                    <TextBlock Grid.Column="4" Text="小助手实例" Style="{StaticResource SRTableHeaderTextStyle}"
+                                               TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="5" Text="操作" Style="{StaticResource SRTableHeaderTextStyle}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </Border>
+
+                            <!-- 竖向账号列表（SelectionMode=Single 联动单号操作；首列独立 CheckBox 管批跑勾选） -->
+                            <ListView Grid.Row="3" x:Name="AccountsList"
+                                      Background="Transparent"
+                                      SelectionMode="Single"
+                                      IsItemClickEnabled="False"
+                                      SelectionChanged="AccountsList_SelectionChanged"
+                                      ScrollViewer.HorizontalScrollMode="Auto"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                      ScrollViewer.VerticalScrollMode="Auto"
+                                      ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="Padding" Value="8,7,8,7" />
+                                        <Setter Property="MinHeight" Value="0" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid ColumnSpacing="6" Opacity="{Binding RowOpacity}" RightTapped="RailRow_RightTapped">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="32" />
+                                                <ColumnDefinition Width="1.65*" MinWidth="92" />
+                                                <ColumnDefinition Width="1.18*" MinWidth="82" />
+                                                <ColumnDefinition Width="1.22*" MinWidth="84" />
+                                                <ColumnDefinition Width="1.45*" MinWidth="100" />
+                                                <ColumnDefinition Width="2.15*" MinWidth="236" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <!-- 列 0：批跑勾选（独立于行单选；OneWay 绑定 + Click 更新避免 WinUI3 bool? 双向转换问题） -->
+                                            <CheckBox Grid.Column="0" IsChecked="{Binding IsPicked, Mode=OneWay}"
+                                                      IsEnabled="{Binding CanPick}"
+                                                      MinWidth="0" Padding="0" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                      Click="RowPickCheck_Click"
+                                                      ToolTipService.ToolTip="{Binding PickTooltip}" />
+
+                                            <!-- 列 1：名称 / 启用状态徽章 / 备注（与原神代号/备注行同构） -->
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold"
+                                                               Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               ToolTipService.ToolTip="{Binding Name}" />
+                                                    <Border Visibility="{Binding DisabledBadgeVisibility}"
+                                                            Background="{ThemeResource AppDangerSubtleBrush}"
+                                                            BorderBrush="{ThemeResource AppDangerBorderBrush}"
+                                                            BorderThickness="1" CornerRadius="4" Padding="5,1"
+                                                            VerticalAlignment="Center">
+                                                        <TextBlock Text="已禁用" FontSize="11" FontWeight="SemiBold"
+                                                                   Foreground="{ThemeResource AppDangerBrush}" />
+                                                    </Border>
+                                                </StackPanel>
+                                                <Button Click="EditRailNote_Click" Padding="0" MinHeight="20"
+                                                        HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0"
+                                                        HorizontalAlignment="Stretch" ToolTipService.ToolTip="{Binding NoteHint}">
+                                                    <TextBlock Text="{Binding NoteLabel}" FontSize="12"
+                                                               Foreground="{ThemeResource AppAccentBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </Button>
+                                            </StackPanel>
+
+                                            <!-- 列 2：UID -->
+                                            <TextBlock Grid.Column="2" Text="{Binding Uid}"
+                                                       Style="{StaticResource SRTableCellSecondaryTextStyle}" />
+
+                                            <!-- 列 3：合并凭证状态（圆点 + 简明文案，悬停看完整快照名与捕获时间） -->
+                                            <Grid Grid.Column="3" ColumnSpacing="5" VerticalAlignment="Center"
+                                                  ToolTipService.ToolTip="{Binding CredTooltip}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <Ellipse Width="7" Height="7" Fill="{Binding CredDotBrush}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="1" Text="{Binding CredSummaryText}"
+                                                           FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{Binding CredDotBrush}"
+                                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                            </Grid>
+
+                                            <!-- 列 4：小助手实例 -->
+                                            <Border Grid.Column="4" Background="{Binding M7aFill}" Style="{StaticResource SRStatusBadgeStyle}"
+                                                    HorizontalAlignment="Left" MaxWidth="180">
+                                                <TextBlock Text="{Binding M7aText}" FontSize="12"
+                                                           Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTipService.ToolTip="{Binding M7aText}" />
+                                            </Border>
+
+                                            <!-- 列 5：行内快捷操作（对齐原神行内按钮） -->
+                                            <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                                <Button Content="切号" IsEnabled="{Binding CanRun}"
+                                                        CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12"
+                                                        ToolTipService.ToolTip="切换该账号凭证并启动星铁进入游戏"
+                                                        Click="RowSwitchEnter_Click" />
+                                                <Button Content="小助手" IsEnabled="{Binding CanRun}"
+                                                        CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12"
+                                                        ToolTipService.ToolTip="将当前选中任务交棒给该账号绑定的三月七小助手"
+                                                        Click="RowHandoff_Click" />
+                                                <Button Content="凭证" IsEnabled="{Binding CanRun}"
+                                                        CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12"
+                                                        ToolTipService.ToolTip="更新该账号的凭证快照"
+                                                        Click="RowCred_Click" />
+                                                <Button Content="{Binding ToggleLabel}" IsEnabled="{Binding CanManage}"
+                                                        CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12"
+                                                        ToolTipService.ToolTip="{Binding ToggleTooltip}"
+                                                        Click="RowToggleEnabled_Click" />
+                                                <Button Content="删除" IsEnabled="{Binding CanManage}"
+                                                        CornerRadius="4" MinWidth="0" Padding="7,3" FontSize="12"
+                                                        Foreground="{ThemeResource AppDangerBrush}"
+                                                        ToolTipService.ToolTip="删除该星铁账号（会弹确认框）"
+                                                        Click="RowDeleteRail_Click" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+
+                            <TextBlock x:Name="EmptyList" Grid.Row="3" Text="暂无已登记账号" Style="{StaticResource CardBodyStyle}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
+                        </Grid>
+                    </Border>
+
+                    <!-- 右栏：当前选中单号控制 + 运行状态（与原神 SideCard 对称，底部停止按钮沉底） -->
+                    <Border x:Name="RailSideCard" Grid.Row="0" Grid.Column="1" Style="{StaticResource CardStyle}" VerticalAlignment="Stretch">
+                        <Grid RowSpacing="12">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+
+                            <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
+                                <StackPanel Spacing="12">
+                                    <!-- 标题行 -->
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="单号控制与运行" Style="{StaticResource CardTitleStyle}" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Content="查看日志" Click="GoLogs"
+                                                Style="{StaticResource AppCompactButtonStyle}" />
                                     </Grid>
 
-                                    <!-- 表头：固定不滚动。列宽写成数值字面量，必须与下方行模板逐列保持一致
-                                         （不能把列宽做成 x:Double 资源再用 StaticResource 引用：运行时 Double 无法转成 GridLength，会崩溃） -->
-                                    <Border Grid.Row="1" Style="{StaticResource TableHeaderStyle}" Padding="44,7,12,7">
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="100" />
-                                                <ColumnDefinition Width="86" />
-                                                <ColumnDefinition Width="107" />
-                                                <ColumnDefinition Width="150" />
-                                                <ColumnDefinition Width="62" />
-                                                <ColumnDefinition Width="62" />
-                                                <ColumnDefinition Width="62" />
-                                                <ColumnDefinition Width="86" />
-                                                <ColumnDefinition Width="*" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Grid.Column="0" Text="UID" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="1" Text="名称" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="2" Text="快照" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="3" Text="捕获时间 (UTC)" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="4" Text="距今 (h)" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="5" Text="超 72h" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="6" Text="文件" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="7" Text="账号状态" Style="{StaticResource SRTableHeaderTextStyle}" />
-                                            <TextBlock Grid.Column="8" Text="小助手实例" Style="{StaticResource SRTableHeaderTextStyle}" Margin="8,0,0,0" />
-                                        </Grid>
+                                    <!-- 当前选中账号概览（左表点选自动同步） -->
+                                    <StackPanel Spacing="3">
+                                        <TextBlock Text="当前选中账号" Style="{StaticResource CaptionStyle}" />
+                                        <TextBlock x:Name="TxtSelectedRailAccount" Text="未选中（点击左侧账号行）"
+                                                   FontSize="16" FontWeight="SemiBold"
+                                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                   TextTrimming="CharacterEllipsis" MaxLines="1" />
+                                        <TextBlock x:Name="InstanceText" Text="小助手实例：—"
+                                                   TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionStyle}" />
+                                    </StackPanel>
+
+                                    <!-- 单号任务配置与操作 -->
+                                    <Border Style="{StaticResource SubCardStyle}" Padding="12,10">
+                                        <StackPanel Spacing="10">
+                                            <Grid ColumnDefinitions="*,78" ColumnSpacing="8">
+                                                <StackPanel Grid.Column="0" Spacing="4">
+                                                    <TextBlock Text="小助手任务" Style="{StaticResource SRFieldLabelTextStyle}" />
+                                                    <ComboBox x:Name="TaskBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4"
+                                                              PlaceholderText="请先选择账号" MaxDropDownHeight="460"
+                                                              SelectionChanged="TaskBox_SelectionChanged" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="1" Spacing="4">
+                                                    <TextBlock Text="超时(分)" Style="{StaticResource SRFieldLabelTextStyle}" />
+                                                    <TextBox x:Name="TimeoutBox" Text="60" MinHeight="32" CornerRadius="4" />
+                                                </StackPanel>
+                                            </Grid>
+
+                                            <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+                                                <Button Grid.Column="0" x:Name="SwitchEnterButton" Content="切号进游戏"
+                                                        Click="SwitchEnterButton_Click" HorizontalAlignment="Stretch"
+                                                        Style="{StaticResource AppPrimaryButtonStyle}" />
+                                                <Button Grid.Column="1" x:Name="HandoffButton" Content="运行小助手"
+                                                        Click="HandoffButton_Click" HorizontalAlignment="Stretch"
+                                                        Style="{StaticResource AppSecondaryButtonStyle}" />
+                                            </Grid>
+                                            <Button x:Name="EnterOnlyButton" Content="仅进入游戏（当前登录号）"
+                                                    Click="EnterOnlyButton_Click" HorizontalAlignment="Stretch"
+                                                    Style="{StaticResource AppSecondaryButtonStyle}" />
+
+                                            <TextBlock x:Name="EntryNotice" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"
+                                                       Text="仅进入游戏使用当前登录账号，可留空 UID，无需选择快照。" />
+                                        </StackPanel>
                                     </Border>
 
-                                    <!-- 行：WinUI3 ListView 无 GridView，用 DataTemplate 模拟表格 -->
-                                    <ListView Grid.Row="2" x:Name="AccountsList" Padding="0" SelectionMode="Multiple"
-                                              IsMultiSelectCheckBoxEnabled="True" SelectionChanged="BatchSelectionChanged"
-                                              ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                        <ListView.ItemContainerStyle>
-                                            <Style TargetType="ListViewItem">
-                                                <Setter Property="MinHeight" Value="40" />
-                                                <Setter Property="Padding" Value="12,2" />
-                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                            </Style>
-                                        </ListView.ItemContainerStyle>
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="100" />
-                                                        <ColumnDefinition Width="86" />
-                                                        <ColumnDefinition Width="107" />
-                                                        <ColumnDefinition Width="150" />
-                                                        <ColumnDefinition Width="62" />
-                                                        <ColumnDefinition Width="62" />
-                                                        <ColumnDefinition Width="62" />
-                                                        <ColumnDefinition Width="86" />
-                                                        <ColumnDefinition Width="*" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Grid.Column="0" Text="{Binding Uid}" Style="{StaticResource SRTableCellSecondaryTextStyle}" />
-                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,2,4,2">
-                                                        <Button Click="EditRail_Click" Padding="0" MinHeight="20" HorizontalContentAlignment="Left"
-                                                                Background="Transparent" BorderThickness="0" HorizontalAlignment="Stretch"
-                                                                ToolTipService.ToolTip="{Binding Name}">
-                                                            <TextBlock Text="{Binding Name}" Style="{StaticResource SRTableCellTextStyle}" />
-                                                        </Button>
-                                                        <Button Click="EditRailNote_Click" Visibility="{Binding NoteVisibility}" Padding="0" MinHeight="20"
-                                                                HorizontalContentAlignment="Left" Background="Transparent" BorderThickness="0"
-                                                                HorizontalAlignment="Stretch" ToolTipService.ToolTip="{Binding NoteHint}">
-                                                            <TextBlock Text="{Binding Note}" FontSize="12" Foreground="{ThemeResource AppAccentBrush}"
-                                                                       TextTrimming="CharacterEllipsis" />
-                                                        </Button>
-                                                    </StackPanel>
-                                                    <TextBlock Grid.Column="2" Text="{Binding Snapshot}" Style="{StaticResource SRTableCellSecondaryTextStyle}"
-                                                               ToolTipService.ToolTip="{Binding Snapshot}" />
-                                                    <TextBlock Grid.Column="3" Text="{Binding CaptureLabel}" ToolTipService.ToolTip="{Binding CapturedAtUtc}"
-                                                               Style="{StaticResource SRTableCellSecondaryTextStyle}" />
-                                                    <TextBlock Grid.Column="4" Text="{Binding AgeText}" Style="{StaticResource SRTableCellSecondaryTextStyle}" />
-                                                    <Border Grid.Column="5" Style="{StaticResource SRStatusBadgeStyle}" HorizontalAlignment="Left">
-                                                        <TextBlock Text="{Binding StaleText}" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                                                    </Border>
-                                                    <Border Grid.Column="6" Style="{StaticResource SRStatusBadgeStyle}" HorizontalAlignment="Left">
-                                                        <TextBlock Text="{Binding FileText}" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                                                    </Border>
-                                                    <Border Grid.Column="7" Background="{Binding StatusFill}" Style="{StaticResource SRStatusBadgeStyle}" HorizontalAlignment="Left">
-                                                        <TextBlock Text="{Binding Status}" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                                                   ToolTipService.ToolTip="{Binding Status}" />
-                                                    </Border>
-                                                    <Border Grid.Column="8" Style="{StaticResource SRStatusBadgeStyle}" HorizontalAlignment="Left" MaxWidth="300" Margin="8,0,0,0">
-                                                        <TextBlock Text="{Binding M7aText}" FontSize="12" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                                                   TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding M7aText}" />
-                                                    </Border>
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
+                                    <!-- 高级：手动选号 / 手填 UID / 指定历史快照（默认折叠，保留全部兼容控件） -->
+                                    <Expander x:Name="RailAdvancedExpander" Header="高级：手填 UID / 指定快照"
+                                              IsExpanded="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                        <StackPanel Spacing="8" Margin="0,4,0,0">
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="账号下拉（同步左表）" Style="{StaticResource SRFieldLabelTextStyle}" />
+                                                <ComboBox x:Name="AccountBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4"
+                                                          PlaceholderText="选择已登记账号…" SelectionChanged="AccountBox_SelectionChanged" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="目标 UID" Style="{StaticResource SRFieldLabelTextStyle}" />
+                                                <TextBox x:Name="UidBox" MinHeight="32" CornerRadius="4"
+                                                         PlaceholderText="随账号填入或手动输入" TextChanged="UidBox_TextChanged" />
+                                            </StackPanel>
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="凭证快照" Style="{StaticResource SRFieldLabelTextStyle}" />
+                                                <ComboBox x:Name="SnapshotBox" HorizontalAlignment="Stretch" MinHeight="32" CornerRadius="4" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Expander>
 
-                                    <TextBlock x:Name="EmptyList" Grid.Row="2" Text="暂无已登记账号" Style="{StaticResource CardBodyStyle}"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" />
-                                </Grid>
-                            </Border>
-                        </ScrollViewer>
-                    </Grid>
-                </StackPanel>
-            </ScrollViewer>
+                                    <!-- 批量/当前运行进度（与原神当前运行子卡对称） -->
+                                    <Border Style="{StaticResource SubCardStyle}" Padding="12,10">
+                                        <StackPanel Spacing="8">
+                                            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                                <TextBlock Text="运行进度" Style="{StaticResource SettingRowTitleStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="1" x:Name="BatchLabel" Text="正在同步单项任务…"
+                                                           HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                           TextTrimming="CharacterEllipsis" Style="{StaticResource CaptionStyle}" />
+                                            </Grid>
+                                            <TextBlock x:Name="RunAllProgressText" Text="暂无批量运行记录"
+                                                       FontSize="13" FontWeight="SemiBold"
+                                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                       TextWrapping="WrapWholeWords" />
+                                            <ProgressBar x:Name="RunAllProgressBar" Minimum="0" Maximum="1" Value="0" Height="6"
+                                                         HorizontalAlignment="Stretch" Foreground="{ThemeResource AppAccentBrush}" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </ScrollViewer>
+
+                            <!-- 沉底醒目红色停止按钮（与原神 SideCard 的 BtnStop 像素级一致） -->
+                            <Button Grid.Row="1" x:Name="StopButton" Content="停止" Click="StopButton_Click" IsEnabled="False"
+                                    HorizontalAlignment="Stretch" MinHeight="34" CornerRadius="4"
+                                    FontSize="13" FontWeight="SemiBold" Margin="0,4,0,0"
+                                    Background="{ThemeResource AppDangerSolidBrush}"
+                                    Foreground="White"
+                                    BorderBrush="{ThemeResource AppDangerBorderBrush}">
+                                <Button.Resources>
+                                    <ResourceDictionary>
+                                        <ResourceDictionary.ThemeDictionaries>
+                                            <ResourceDictionary x:Key="Default">
+                                                <SolidColorBrush x:Key="ButtonBackground" Color="#FFD13438" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFE0464A" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFB82A2E" />
+                                                <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D9FFFFFF" />
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="Dark">
+                                                <SolidColorBrush x:Key="ButtonBackground" Color="#FFD13438" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFE0464A" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FFB82A2E" />
+                                                <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D9FFFFFF" />
+                                            </ResourceDictionary>
+                                            <ResourceDictionary x:Key="Light">
+                                                <SolidColorBrush x:Key="ButtonBackground" Color="#FFC42B1C" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#FFB02518" />
+                                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#FF961E14" />
+                                                <SolidColorBrush x:Key="ButtonForeground" Color="#FFFFFFFF" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPointerOver" Color="#FFFFFFFF" />
+                                                <SolidColorBrush x:Key="ButtonForegroundPressed" Color="#D9FFFFFF" />
+                                            </ResourceDictionary>
+                                        </ResourceDictionary.ThemeDictionaries>
+                                    </ResourceDictionary>
+                                </Button.Resources>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Grid>
 
             <!-- ===== 3. 星铁运行详情与日志 ===== -->
-            <Grid x:Name="LogView" Visibility="Collapsed" Padding="24,12,24,24" RowDefinitions="Auto,*" RowSpacing="16">
+            <Grid x:Name="LogView" Visibility="Collapsed" Padding="24,16,24,24" RowDefinitions="Auto,*" RowSpacing="16">
                 <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
                     <TextBlock Text="运行详情" Style="{StaticResource PageTitleStyle}" VerticalAlignment="Center" />
                     <TextBlock Grid.Column="1" Text="{Binding Text, ElementName=RunAllProgressText}"
@@ -464,12 +665,8 @@
                                 </StackPanel>
                             </Grid>
 
-                            <!-- 保持「Border(背景/内边距) → ScrollViewer → TextBlock」的结构：
-                                 把背景和内边距直接设在 ScrollViewer 上时，长日志自动折行后行高会算错，行与行重叠 -->
                             <Border Grid.Row="1" Style="{StaticResource LogSurfaceStyle}">
                                 <ScrollViewer x:Name="LogScroll">
-                                    <!-- VerticalAlignment=Top：ScrollViewer 默认把内容垂直居中，内容超出可视高度时
-                                         会同时向上下溢出，顶部的行就看不到了；固定顶部对齐后只会向下溢出 -->
                                     <TextBlock x:Name="LogText" FontFamily="{StaticResource AppMonoFontFamily}" FontSize="12.5"
                                                IsTextSelectionEnabled="True" VerticalAlignment="Top"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
@@ -479,6 +676,91 @@
                     </Border>
                 </Grid>
             </Grid>
+
+            <!-- ===== 4. 星铁设置页（与原神设置及全局设置完全同构：贴左自适应 MaxWidth=1200） ===== -->
+            <ScrollViewer x:Name="SettingsView" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch">
+                        <TextBlock Text="星铁设置" Style="{StaticResource PageTitleStyle}" />
+
+                        <!-- 星铁游戏路径 -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="12">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="崩坏：星穹铁道游戏路径" Style="{StaticResource CardTitleStyle}" />
+                                    <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                                               Text="选择游戏本体 StarRail.exe。保存后，切号进游戏、星铁批跑与双游联跑共用此路径；留空保存则回退默认路径解析。" />
+                                </StackPanel>
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBox x:Name="StarRailExeBox" AutomationProperties.Name="星铁游戏路径"
+                                             MinHeight="32" CornerRadius="4" FontFamily="{StaticResource AppMonoFontFamily}"
+                                             PlaceholderText="请选择 StarRail.exe 或粘贴完整路径（留空使用默认解析）"
+                                             TextChanged="StarRailExeBox_TextChanged" />
+                                    <Button Grid.Column="1" x:Name="BrowseStarRailExeButton" Content="浏览…"
+                                            Click="BrowseStarRailExe_Click" Style="{StaticResource AppSecondaryButtonStyle}" />
+                                </Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="DetectStarRailExeButton" Content="自动检测"
+                                            Click="DetectStarRailExe_Click" Style="{StaticResource AppSecondaryButtonStyle}" />
+                                    <Button x:Name="SaveStarRailExeButton" Content="保存并验证"
+                                            Click="SaveStarRailExe_Click" Style="{StaticResource AppPrimaryButtonStyle}" />
+                                    <Button x:Name="ClearStarRailExeButton" Content="清空回退默认"
+                                            Click="ClearStarRailExe_Click" Style="{StaticResource AppSecondaryButtonStyle}" />
+                                </StackPanel>
+                                <TextBlock x:Name="StarRailExeFeedback" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- 全局默认三月七小助手实例 -->
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel Spacing="12">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="全局默认三月七小助手实例" Style="{StaticResource CardTitleStyle}" />
+                                    <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"
+                                               Text="未单独绑定实例的星铁账号将自动使用此全局默认实例。单账号已绑定专属实例时优先使用专属实例。" />
+                                </StackPanel>
+                                <Border Style="{StaticResource SubCardStyle}">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                            <TextBlock Text="当前状态" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="DefaultM7aStatusText" Grid.Column="1" Text="读取中…"
+                                                       FontWeight="SemiBold" Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                       TextWrapping="Wrap" />
+                                        </Grid>
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                            <TextBlock Text="程序路径" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="DefaultM7aExeText" Grid.Column="1" Text="—"
+                                                       FontFamily="{StaticResource AppMonoFontFamily}" FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                                        </Grid>
+                                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                                            <TextBlock Text="数据目录" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="DefaultM7aDataText" Grid.Column="1" Text="—"
+                                                       FontFamily="{StaticResource AppMonoFontFamily}" FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       IsTextSelectionEnabled="True" TextWrapping="Wrap" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="SetDefaultM7aButton" Content="选择安装目录并设为默认…"
+                                            Click="SetDefaultM7a_Click" Style="{StaticResource AppPrimaryButtonStyle}" />
+                                    <Button x:Name="ClearDefaultM7aButton" Content="清除默认实例"
+                                            Click="ClearDefaultM7a_Click" Style="{StaticResource AppSecondaryButtonStyle}" />
+                                    <Button x:Name="RefreshDefaultM7aButton" Content="刷新状态"
+                                            Click="RefreshDefaultM7a_Click" Style="{StaticResource AppSecondaryButtonStyle}" />
+                                </StackPanel>
+                                <TextBlock x:Name="DefaultM7aFeedback" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
         </Grid>
     </NavigationView>
 </UserControl>

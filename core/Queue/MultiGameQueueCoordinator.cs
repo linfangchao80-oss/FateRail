@@ -15,7 +15,7 @@ namespace GenshinMulti;
 public sealed class MultiGameQueueCoordinator
 {
     /// <summary>对齐单号优雅收尾最坏耗时：PsEngine(5s) + GracefulExit(30s+180s) + BGI(60s) + 余量(25s) = 300s。</summary>
-    public static readonly TimeSpan DefaultCleanupGraceTimeout = TimeSpan.FromSeconds(300);
+    public static readonly TimeSpan DefaultCleanupGraceTimeout = TimeSpan.FromSeconds(120);
 
     private static readonly string[] KnownStopReasons =
     {
@@ -38,6 +38,7 @@ public sealed class MultiGameQueueCoordinator
     private TaskCompletionSource<bool>? _pauseSignal;
     private TaskCompletionSource<bool>? _skipSignal;
     private TaskCompletionSource<bool>? _resumeSignal;
+    private TaskCompletionSource<bool>? _runCompletion;
     private bool _running;
     private bool _stopping;
     private bool _paused;
@@ -62,6 +63,15 @@ public sealed class MultiGameQueueCoordinator
         get
         {
             lock (_stateLock) return _running;
+        }
+    }
+
+    public Task WaitForIdleAsync()
+    {
+        lock (_stateLock)
+        {
+            if (!_running) return Task.CompletedTask;
+            return _runCompletion?.Task ?? Task.CompletedTask;
         }
     }
 
@@ -115,6 +125,7 @@ public sealed class MultiGameQueueCoordinator
                 return Task.FromResult(new QueueRunResult(1, "已有任务，请等待结束"));
 
             _running = true;
+            _runCompletion = NewSignal();
             _stopping = false;
             _paused = false;
             _pausing = false;
@@ -368,7 +379,8 @@ public sealed class MultiGameQueueCoordinator
         var token = stopCts.Token;
         var file = DayRun.FileName(root, batchDate);
         var resume = request.Mode == QueueRunMode.Resume;
-        var manual = request.Mode == QueueRunMode.RetryFailed;
+        var recovery = request.Mode == QueueRunMode.Recovery;
+        var manual = recovery || request.Mode == QueueRunMode.RetryFailed;
         var force = request.Mode == QueueRunMode.Force;
         var skipGap = request.SkipInterAccountGap;
         var plan = request.SchedulePlan;
@@ -390,6 +402,7 @@ public sealed class MultiGameQueueCoordinator
             automation = Automation.Load(root);
             day = DayRun.Load(root, batchDate);
 
+            if (plan!=null) LoginHolds.Load(root); // Before consuming the scheduled slot.
             if (day.Active && !resume)
                 throw new InvalidOperationException("有中断的队列，请先在总览续跑或结束记录");
             if (resume && !day.Active)
@@ -429,7 +442,8 @@ public sealed class MultiGameQueueCoordinator
 
             if (resume)
             {
-                manual = day.Manual;
+                recovery = day.Recovery;
+                manual = day.Manual || recovery;
                 force = day.Force;
                 skipGap = day.SkipGap;
             }
@@ -455,7 +469,11 @@ public sealed class MultiGameQueueCoordinator
             CheckPlan();
 
             var saved = resume ? day.Items : request.RequestedItems;
-            if (manual && saved!.Any(x => day.Rows.GetValueOrDefault(x.Key)?.Failed != true))
+            if (request.FromWeb && (force || recovery))
+                throw new InvalidOperationException("强制执行和凭证验证只能在桌面恢复");
+            if (recovery && (request.FromWeb || scheduled || saved?.Count != 1))
+                throw new InvalidOperationException("登录验证仅允许桌面单账号操作");
+            if (!recovery && manual && saved!.Any(x => day.Rows.GetValueOrDefault(x.Key)?.Failed != true))
                 throw new InvalidOperationException("补跑名单已变化，请重新选择");
             if (saved is { Count: 0 })
             {
@@ -545,13 +563,16 @@ public sealed class MultiGameQueueCoordinator
                 day.Items = items;
                 day.Track(source, false);
                 day.Manual = manual;
+                day.Recovery = recovery;
+                day.VerificationKeys = force && !request.FromWeb && !scheduled && saved!=null
+                    ? items.Where(x=>LoginHolds.Held(root,x.Key)).Select(x=>x.Key).ToList() : new();
                 day.Force = force;
                 day.SkipGap = skipGap;
                 day.Scheduled = scheduled;
                 day.Slot = plan?.WindowStart ?? "";
                 day.TaskId = primaryTaskId;
                 day.RunBgi = plan?.RunBgi != false;
-                if (scheduled) day.Fired.Add(day.Slot);
+                if (scheduled) { LoginHolds.CheckSchedule(root,items.Select(i=>i.Key)); day.Fired.Add(day.Slot); }
 
                 foreach (var x in items)
                 {
@@ -575,13 +596,14 @@ public sealed class MultiGameQueueCoordinator
             }
             else
             {
-                foreach (var row in day.Rows.Values.Where(y => y.State == "运行中"))
+                foreach (var (key,row) in day.Rows.Where(y => y.Value.State == "运行中"))
                 {
                     row.State = "中止";
                     row.Detail = "上次中断，结果未确认";
                     row.Record(day, "意外中断", row.Began == default ? row.Updated : row.Began);
                     row.State = "等待";
-                    if (row.Repairs > 0) row.State = "失败";
+                    if(day.Recovery || day.VerificationSpent(key,row,false)){row.Blocked=true;row.State="失败";row.Detail="验证已中断，请人工确认";}
+                    else if(row.Repairs>0) row.State="失败";
                     else row.Attempts = Math.Max(0, row.Attempts - 1);
                 }
                 day.Track(source, true);
@@ -631,7 +653,27 @@ public sealed class MultiGameQueueCoordinator
                     var session = sessions[runner.Descriptor.GameId];
                     var alias = runner.FormatWebAlias(x);
                     var row = day.Rows[x.Key];
-                    var limit = DayRun.Budget(automation, repair, manual);
+                    var hold = LoginHolds.Load(root).GetValueOrDefault(x.Key);
+                    if (day.VerificationSpent(x.Key,row,repair)) continue;
+                    if (recovery && hold is not { Pending:true })
+                        throw new InvalidOperationException("凭证未登记或状态已变化，请刷新");
+                    bool explicitCheck = force && !resume && !request.FromWeb && !scheduled && saved!=null &&
+                        hold is {RestoredAt:null} && (hold.Pending || hold.Candidate==null);
+                    if (repair && explicitCheck) continue;
+                    if (!recovery && row.State != "成功" && hold is {RestoredAt:null} && !explicitCheck)
+                        {
+                            if (!row.Blocked || row.State != LoginHolds.Status)
+                            {
+                                row.Blocked = true;
+                                row.State = LoginHolds.Status;
+                                row.Detail = LoginHolds.Guidance;
+                                row.Updated = DateTime.Now;
+                                Automation.Save(file, day);
+                                Trace(alias + " · 待手动登录，跳过", x.Key);
+                            }
+                            continue;
+                        }
+                        var limit = DayRun.Budget(automation, repair, manual);
 
                     while (DayRun.Eligible(row, repair, limit))
                     {
@@ -724,6 +766,7 @@ public sealed class MultiGameQueueCoordinator
 
                             Trace(alias + (restarting ? " · 暂停后重跑" : " · 启动中"), x.Key);
 
+                            if(explicitCheck && !day.VerificationKeys.Contains(x.Key)) day.VerificationKeys.Add(x.Key);
                             var prior = row;
                             row = day.Rows[x.Key] = row.Copy();
                             bool interrupted = false;
@@ -732,6 +775,31 @@ public sealed class MultiGameQueueCoordinator
                             bool singleAccountCancelled = false;
                             bool forceCleaned = false;
                             Task<GameRunOutcome>? activeAccountTask = null;
+                            Task? stopping=null;
+                            async Task RequestStop(GameStopReason reason)
+                            {
+                                try {
+                                    await BoundedStop(ct=>session.RequestGracefulStopAsync(reason,ct),
+                                        TimeSpan.FromSeconds(30),work=>stopping=work).ConfigureAwait(false);
+                                }
+                                catch(Exception ex) when(ex is TimeoutException or OperationCanceledException) {
+                                    Trace("停止请求未按时返回，仍保留正常收尾时间", x.Key);
+                                }
+                            }
+                            async Task ConfirmStopped()
+                            {
+                                if(stopping==null) return;
+                                try { await stopping.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+                                catch(OperationCanceledException) when(stopping.IsCompleted) {}
+                                catch(TimeoutException) when(stopping.IsFaulted) {
+                                    if(runner.IsBusyOrResidualRunning() && !forceCleaned){
+                                        await runner.ForceKillResidualProcessesAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                                        forceCleaned=true;
+                                    }
+                                    await ClearAllGamesAsync(token).ConfigureAwait(false);
+                                }
+                                catch(Exception ex){throw new InvalidOperationException("停止操作未安全结束，禁止切号",ex);}
+                            }
 
                             var pauseSig = NewSignal();
                             var skipSig = NewSignal();
@@ -756,7 +824,7 @@ public sealed class MultiGameQueueCoordinator
                                 QueueIndex: itemIdx + 1,
                                 QueueTotal: items.Count,
                                 TimeoutMinutes: minutes,
-                                Mode: resume ? (manual ? QueueRunMode.RetryFailed : force ? QueueRunMode.Force : QueueRunMode.Normal) : request.Mode,
+                                Mode: recovery ? QueueRunMode.Recovery : resume ? (manual ? QueueRunMode.RetryFailed : force ? QueueRunMode.Force : QueueRunMode.Normal) : request.Mode,
                                 IsScheduled: scheduled,
                                 IsRepair: repair,
                                 IsRetry: row.Attempts > 1,
@@ -767,8 +835,10 @@ public sealed class MultiGameQueueCoordinator
                                 OwnLoginAt: row.OwnLogin,
                                 InterruptedLoginAt: interruptedLogin);
 
+                            string? stageTimeout = null;
                             var progressSink = new InlineProgress<GameRunProgress>(p =>
                             {
+                                if (p.TimeoutReason != null) Interlocked.CompareExchange(ref stageTimeout, p.TimeoutReason, null);
                                 if (!string.IsNullOrEmpty(p.WebStageText))
                                     Trace(p.WebStageText, p.ItemKey, p.PersistWebTrace);
                                 if (!string.IsNullOrEmpty(p.HintText))
@@ -793,7 +863,7 @@ public sealed class MultiGameQueueCoordinator
                                     if (token.IsCancellationRequested)
                                     {
                                         DisablePauseSignal();
-                                        await session.RequestGracefulStopAsync(GameStopReason.QueueStop, CancellationToken.None).ConfigureAwait(false);
+                                        await RequestStop(GameStopReason.QueueStop).ConfigureAwait(false);
                                         try
                                         {
                                             await activeAccountTask.WaitAsync(_cleanupGraceTimeout).ConfigureAwait(false);
@@ -802,11 +872,11 @@ public sealed class MultiGameQueueCoordinator
                                         {
                                             _host.ReportLog(new LogEvent("WARN",
                                                 $"[双游] 队列停止后等待 {alias} 收尾超时（{(int)_cleanupGraceTimeout.TotalSeconds}s），执行强制进程清理"));
-                                            await runner.ForceKillResidualProcessesAsync(CancellationToken.None).ConfigureAwait(false);
+                                            await runner.ForceKillResidualProcessesAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                                             await ObserveAndWaitAfterForceKillAsync(activeAccountTask).ConfigureAwait(false);
                                         }
                                         catch (OperationCanceledException) { }
-
+                                        await ConfirmStopped().ConfigureAwait(false);
                                         token.ThrowIfCancellationRequested();
                                         break;
                                     }
@@ -814,8 +884,8 @@ public sealed class MultiGameQueueCoordinator
                                     if (pauseSig.Task.IsCompleted && !activeAccountTask.IsCompleted)
                                     {
                                         interrupted = true;
-                                        await session.RequestGracefulStopAsync(GameStopReason.Pause, CancellationToken.None).ConfigureAwait(false);
-                                        await activeAccountTask.WaitAsync(_cleanupGraceTimeout).ConfigureAwait(false);
+                                        await RequestStop(GameStopReason.Pause).ConfigureAwait(false);
+                                            await activeAccountTask.WaitAsync(_cleanupGraceTimeout).ConfigureAwait(false);
                                         break;
                                     }
 
@@ -823,14 +893,12 @@ public sealed class MultiGameQueueCoordinator
                                         break;
 
                                     var skipNow = IsSkipRequested();
-                                    if (DateTime.UtcNow >= deadline || skipNow)
+                                    if (DateTime.UtcNow >= deadline || skipNow || Volatile.Read(ref stageTimeout) != null)
                                     {
                                         DisablePauseSignal();
                                         timed = !skipNow;
                                         ShowHint(banner + (timed ? " · 超时，等待安全收尾" : " · 正在跳过"));
-                                        await session.RequestGracefulStopAsync(
-                                            timed ? GameStopReason.Timeout : GameStopReason.Skip,
-                                            CancellationToken.None).ConfigureAwait(false);
+                                        await RequestStop( timed ? GameStopReason.Timeout : GameStopReason.Skip).ConfigureAwait(false);
                                         await activeAccountTask.WaitAsync(_cleanupGraceTimeout).ConfigureAwait(false);
                                         break;
                                     }
@@ -882,9 +950,9 @@ public sealed class MultiGameQueueCoordinator
                                 cleanupTimedOut = true;
                                 interrupted = false;
                                 _host.ReportLog(new LogEvent("WARN",
-                                    $"[双游] {alias} 优雅收尾超过 {(int)_cleanupGraceTimeout.TotalSeconds} 秒未完成，执行强制进程清理并继续后续账号"));
+                                    $"[双游] {alias} 停止请求或优雅收尾超时，执行清理并复核残留"));
                                 ShowHint(banner + " · 收尾超时，正在强制清理进程…");
-                                await runner.ForceKillResidualProcessesAsync(CancellationToken.None).ConfigureAwait(false);
+                                await runner.ForceKillResidualProcessesAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                                 forceCleaned = true;
                                 if (activeAccountTask != null)
                                     await ObserveAndWaitAfterForceKillAsync(activeAccountTask).ConfigureAwait(false);
@@ -908,6 +976,15 @@ public sealed class MultiGameQueueCoordinator
                                 }
                             }
 
+                            await ConfirmStopped().ConfigureAwait(false);
+                            if ((interrupted || singleAccountCancelled || timed || cleanupTimedOut || IsSkipRequested()) && (explicitCheck || recovery || day.VerificationSpent(x.Key,row,false)))
+                            {
+                                interrupted=false;
+                                row.State="失败";
+                                row.Blocked=true;
+                                row.Detail="凭证验证被暂停，禁止自动重跑，请人工确认";
+                                await ClearAllGamesAsync(token).ConfigureAwait(false);
+                            }
                             if (interrupted)
                             {
                                 row.State = "暂停";
@@ -974,19 +1051,35 @@ public sealed class MultiGameQueueCoordinator
                                 }
                             }
 
+                            if (timed && !skipEnd && stageTimeout != null)
+                                row.Detail = alias + " · " + stageTimeout + (cleanupTimedOut ? "，已强制清理" : "");
+                            bool notify = true;
+                            if (row.State == LoginHolds.Status)
+                            {
+                                row.Blocked = true;
+                                try { notify = outcome?.ExpiryAlertNeeded ?? LoginHolds.MarkExpired(root, x.Key); }
+                                catch (Exception) { Trace("掉线记录写入失败，本轮仍跳过，请检查目录权限", x.Key); }
+                            }
                             row.Updated = DateTime.Now;
                             row.Record(day, phase, DateTime.Now);
                             UpdateSnapshot(s => s with { AccountStartedAt = null, ActiveItemKey = "" });
                             Trace(WithFailureReason(alias + " · " + row.State, row), x.Key);
                             Automation.Save(file, day);
 
-                            if (row.Failed)
+                            if (row.Failed && notify)
                             {
-                                var brief = session.FormatBriefLine(x, row);
-                                await _host.NotifyQqAsync(
-                                    QqNotifyCategory.FailureAlert,
-                                    runner.Descriptor.AlertTitle + brief + " · " + phase + "\n原因 · " + FailureReason(_host.SanitizeDetail(row.Detail ?? "")),
-                                    token).ConfigureAwait(false);
+                                try
+                                {
+                                    var brief = session.FormatBriefLine(x, row);
+                                    await _host.NotifyQqAsync(
+                                        QqNotifyCategory.FailureAlert,
+                                        runner.Descriptor.AlertTitle + brief + " · " + phase + "\n原因 · " + FailureReason(_host.SanitizeDetail(row.Detail ?? "")),
+                                        token).ConfigureAwait(false);
+                                }
+                                catch (Exception) when (row.State == LoginHolds.Status && !token.IsCancellationRequested)
+                                {
+                                    Trace("掉线提醒未发送，继续队列", x.Key);
+                                }
                             }
 
                             if ((skipEnd || timed || cleanupTimedOut || singleAccountCancelled) && !forceCleaned)
@@ -995,7 +1088,7 @@ public sealed class MultiGameQueueCoordinator
                                 {
                                     _host.ReportLog(new LogEvent("WARN",
                                         $"[双游] {alias} 优雅收尾后仍有残留进程，执行强制清理以保障后续账号继续执行"));
-                                    await runner.ForceKillResidualProcessesAsync(CancellationToken.None).ConfigureAwait(false);
+                                    await runner.ForceKillResidualProcessesAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
                                     forceCleaned = true;
                                 }
                             }
@@ -1005,7 +1098,7 @@ public sealed class MultiGameQueueCoordinator
                         }
 
                         SetControlsEnabled(false);
-                        if (!row.Failed || repair || manual || row.Blocked) break;
+                        if (!row.Failed || repair || manual || row.Blocked || explicitCheck) break;
                     }
                 }
             }
@@ -1037,25 +1130,35 @@ public sealed class MultiGameQueueCoordinator
 
             foreach (var group in items.GroupBy(x => ResolveRunner(x.Key).Descriptor.GameId))
             {
-                var desc = ResolveRunner(group.First().Key).Descriptor;
-                var header = desc.ReportTitle + day.Totals(group) + "\n" + GroupReport.Window(startedAt, DateTime.Now);
-                var blocks = group
-                    .Where(x => automation.Details || day.Rows[x.Key].Failed)
-                    .OrderByDescending(x => day.Rows[x.Key].Failed)
-                    .Select(FormatDetailBlock);
-                await _host.NotifyQqAsync(QqNotifyCategory.PerGameReport, GroupReport.Join(header, blocks), token).ConfigureAwait(false);
+                try
+                {
+                    var desc = ResolveRunner(group.First().Key).Descriptor;
+                    var header = desc.ReportTitle + day.Totals(group) + "\n" + GroupReport.Window(startedAt, DateTime.Now);
+                    var blocks = group
+                        .Where(x => automation.Details || day.Rows[x.Key].Failed)
+                        .OrderByDescending(x => day.Rows[x.Key].Failed)
+                        .Select(FormatDetailBlock).ToList();
+                    await _host.NotifyQqAsync(QqNotifyCategory.PerGameReport, GroupReport.Join(header, blocks), token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) { _host.ReportLog(new LogEvent("WARN", $"[双游] 收尾通知异常（已隔离）：{ex.Message}")); }
             }
 
-            var perGameTotals = string.Join("\n",
-                items.GroupBy(x => ResolveRunner(x.Key).Descriptor.GameId)
-                     .Select(g => ResolveRunner(g.First().Key).Descriptor.ShortName + " " + day.Totals(g)));
-            var summaryHeader = "【队列结束】" + source + "\n" + summary + "\n" +
-                                GroupReport.Window(startedAt, DateTime.Now) + "\n" + perGameTotals;
-            var summaryBlocks = items
-                .Where(x => automation.Details || day.Rows[x.Key].Failed)
-                .OrderByDescending(x => day.Rows[x.Key].Failed)
-                .Select(FormatBriefForItem);
-            await _host.NotifyQqAsync(QqNotifyCategory.DualQueueSummary, GroupReport.Join(summaryHeader, summaryBlocks), token).ConfigureAwait(false);
+            try
+            {
+                var perGameTotals = string.Join("\n",
+                    items.GroupBy(x => ResolveRunner(x.Key).Descriptor.GameId)
+                         .Select(g => ResolveRunner(g.First().Key).Descriptor.ShortName + " " + day.Totals(g)));
+                var summaryHeader = "【队列结束】" + source + "\n" + summary + "\n" +
+                                    GroupReport.Window(startedAt, DateTime.Now) + "\n" + perGameTotals;
+                var summaryBlocks = items
+                    .Where(x => automation.Details || day.Rows[x.Key].Failed)
+                    .OrderByDescending(x => day.Rows[x.Key].Failed)
+                    .Select(FormatBriefForItem).ToList();
+                await _host.NotifyQqAsync(QqNotifyCategory.DualQueueSummary, GroupReport.Join(summaryHeader, summaryBlocks), token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { _host.ReportLog(new LogEvent("WARN", $"[双游] 收尾通知异常（已隔离）：{ex.Message}")); }
 
             sentFinal = true;
             token.ThrowIfCancellationRequested();
@@ -1084,127 +1187,145 @@ public sealed class MultiGameQueueCoordinator
         }
         finally
         {
-            var lastPhase = Snapshot.PhaseLabel;
-            if (started && day != null)
+            try
             {
-                foreach (var row in day.Rows.Values.Where(y => y.State == "运行中"))
+                var lastPhase = Snapshot.PhaseLabel;
+                if (started && day != null)
                 {
-                    row.State = "中止";
-                    row.Detail = code == 3 ? "用户停止" : FormatStopReason(summary, _host.SanitizeDetail);
-                    row.Record(day, lastPhase, DateTime.Now);
-                }
-                foreach (var row in day.Rows.Values.Where(y => y.State == "等待" && y.History.Count > 0))
-                {
-                    var prev = row.History.LastOrDefault(v => v.State is "失败" or "部分完成" or "超时" or "成功");
-                    if (prev != null)
+                    foreach (var row in day.Rows.Values.Where(y => y.State == "运行中"))
                     {
-                        row.State = prev.State;
-                        row.Detail = "本轮未执行，上次结果 · " + prev.Detail;
-                        row.Updated = prev.Start;
+                        row.State = "中止";
+                        row.Detail = code == 3 ? "用户停止" : FormatStopReason(summary, _host.SanitizeDetail);
+                        row.Record(day, lastPhase, DateTime.Now);
+                    }
+                    foreach (var row in day.Rows.Values.Where(y => y.State == "等待" && y.History.Count > 0))
+                    {
+                        var prev = row.History.LastOrDefault(v => v.State is "失败" or "部分完成" or "超时" or "成功");
+                        if (prev != null)
+                        {
+                            row.State = prev.State;
+                            row.Detail = "本轮未执行，上次结果 · " + prev.Detail;
+                            row.Updated = prev.Start;
+                        }
+                    }
+                    day.Active = false;
+                    try { Automation.Save(file, day); }
+                    catch { summary += " · 无法保存进度"; code = 1; }
+
+                    if (!sentFinal && (code is 1 or 3))
+                    {
+                        try
+                        {
+                            var reason = code == 3 ? "用户停止" : FormatStopReason(summary, _host.SanitizeDetail);
+                            var title = "【队列中止 · 最终汇总】" + source + "\n" + reason + "\n" +
+                                        day.Totals(day.Items) + "\n" + GroupReport.Window(startedAt, DateTime.Now);
+                            var blocks = day.Items
+                                .Where(x => automation.Details || (day.Rows.TryGetValue(x.Key, out var r) && r.State != "成功"))
+                                .Select(x =>
+                                {
+                                    var runner = TryResolveRunner(x.Key);
+                                    var entry = day.Rows.GetValueOrDefault(x.Key) ?? new Outcome();
+                                    if (runner != null)
+                                    {
+                                        var brief = sessions.TryGetValue(runner.Descriptor.GameId, out var s)
+                                            ? s.FormatBriefLine(x, entry)
+                                            : runner.FormatBriefLine(root, x, entry);
+                                        return WithFailureReason(brief, entry);
+                                    }
+                                    return x.Label + " · " + entry.State;
+                                })
+                                .ToList();
+                            await _host.NotifyQqAsync(
+                                QqNotifyCategoryInfo.ForQueueAbort(code),
+                                GroupReport.Join(title, blocks),
+                                CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) { _host.ReportLog(new LogEvent("WARN", $"[双游] 中止汇总通知异常（已隔离）：{ex.Message}")); }
                     }
                 }
-                day.Active = false;
-                try { Automation.Save(file, day); }
-                catch { summary += " · 无法保存进度"; code = 1; }
 
-                if (!sentFinal && (code is 1 or 3))
+                if (!started && (code is 1 or 3))
                 {
-                    var reason = code == 3 ? "用户停止" : FormatStopReason(summary, _host.SanitizeDetail);
-                    var title = "【队列中止 · 最终汇总】" + source + "\n" + reason + "\n" +
-                                day.Totals(day.Items) + "\n" + GroupReport.Window(startedAt, DateTime.Now);
-                    var blocks = day.Items
-                        .Where(x => automation.Details || (day.Rows.TryGetValue(x.Key, out var r) && r.State != "成功"))
-                        .Select(x =>
-                        {
-                            var runner = TryResolveRunner(x.Key);
-                            var entry = day.Rows.GetValueOrDefault(x.Key) ?? new Outcome();
-                            if (runner != null)
-                            {
-                                var brief = sessions.TryGetValue(runner.Descriptor.GameId, out var s)
-                                    ? s.FormatBriefLine(x, entry)
-                                    : runner.FormatBriefLine(root, x, entry);
-                                return WithFailureReason(brief, entry);
-                            }
-                            return x.Label + " · " + entry.State;
-                        });
-                    await _host.NotifyQqAsync(
-                        QqNotifyCategoryInfo.ForQueueAbort(code),
-                        GroupReport.Join(title, blocks),
-                        CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        var reason = code == 3 ? "用户停止" : FormatStopReason(summary, _host.SanitizeDetail);
+                        await _host.NotifyQqAsync(
+                            QqNotifyCategoryInfo.ForQueueAbort(code),
+                            "【队列未启动】" + source + "\n" + reason,
+                            CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) { _host.ReportLog(new LogEvent("WARN", $"[双游] 未启动中止通知异常（已隔离）：{ex.Message}")); }
                 }
             }
-
-            if (!started && (code is 1 or 3))
+            finally
             {
-                var reason = code == 3 ? "用户停止" : FormatStopReason(summary, _host.SanitizeDetail);
-                await _host.NotifyQqAsync(
-                    QqNotifyCategoryInfo.ForQueueAbort(code),
-                    "【队列未启动】" + source + "\n" + reason,
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-
-            foreach (var session in sessions.Values)
-            {
-                try { await session.DisposeAsync().ConfigureAwait(false); }
-                catch (Exception ex)
+                foreach (var session in sessions.Values)
                 {
-                    _host.ReportLog(new LogEvent("WARN", $"[双游] 释放游戏会话异常（{session.Descriptor.ShortName}）：{ex.Message}"));
+                    try { await session.DisposeAsync().ConfigureAwait(false); }
+                    catch (Exception ex)
+                    {
+                        _host.ReportLog(new LogEvent("WARN", $"[双游] 释放游戏会话异常（{session.Descriptor.ShortName}）：{ex.Message}"));
+                    }
                 }
+
+                var webResult = code switch
+                {
+                    0 => "本轮已完成或今日已执行",
+                    2 => "部分账号未完成",
+                    3 => "队列已停止",
+                    _ => "运行异常，请查看桌面日志"
+                };
+
+                QueueSnapshot idleSnapshot;
+                TaskCompletionSource<bool>? runCompletion;
+                lock (_stateLock)
+                {
+                    _running = false;
+                    _stopping = false;
+                    _paused = false;
+                    _pausing = false;
+                    _skipRequested = false;
+                    _controlsEnabled = false;
+                    _pauseSignal = null;
+                    _skipSignal = null;
+                    _resumeSignal = null;
+                    _stopSignal = null;
+                    _stopCts = null;
+                    runCompletion = _runCompletion;
+                    _runCompletion = null;
+
+                    idleSnapshot = new QueueSnapshot(
+                        State: QueueLifecycleState.Idle,
+                        RunId: Guid.NewGuid().ToString("N"),
+                        Source: _snapshot.Source,
+                        BatchDate: DateTime.Today,
+                        CrossedMidnight: false,
+                        StartedAt: null,
+                        AccountStartedAt: null,
+                        ActiveItemKey: "",
+                        ActiveGameId: "",
+                        CurrentBanner: "",
+                        PhaseLabel: "",
+                        StageText: webResult,
+                        HintText: summary,
+                        LastResultMessage: webResult,
+                        CurrentIndex: 0,
+                        TotalCount: 0,
+                        IsPaused: false,
+                        IsPausing: false,
+                        IsSkipRequested: false,
+                        CanPause: false,
+                        CanSkip: false,
+                        CanStop: false,
+                        ActiveItems: Array.Empty<WorkItem>());
+                    Volatile.Write(ref _snapshot, idleSnapshot);
+                }
+
+                stopCts.Dispose();
+                PublishSnapshot(idleSnapshot);
+                try { _host.ReportWebTrace("", webResult); } catch { }
+                runCompletion?.TrySetResult(true);
             }
-
-            var webResult = code switch
-            {
-                0 => "本轮已完成或今日已执行",
-                2 => "部分账号未完成",
-                3 => "队列已停止",
-                _ => "运行异常，请查看桌面日志"
-            };
-
-            QueueSnapshot idleSnapshot;
-            lock (_stateLock)
-            {
-                _running = false;
-                _stopping = false;
-                _paused = false;
-                _pausing = false;
-                _skipRequested = false;
-                _controlsEnabled = false;
-                _pauseSignal = null;
-                _skipSignal = null;
-                _resumeSignal = null;
-                _stopSignal = null;
-                _stopCts = null;
-
-                idleSnapshot = new QueueSnapshot(
-                    State: QueueLifecycleState.Idle,
-                    RunId: Guid.NewGuid().ToString("N"),
-                    Source: _snapshot.Source,
-                    BatchDate: DateTime.Today,
-                    CrossedMidnight: false,
-                    StartedAt: null,
-                    AccountStartedAt: null,
-                    ActiveItemKey: "",
-                    ActiveGameId: "",
-                    CurrentBanner: "",
-                    PhaseLabel: "",
-                    StageText: webResult,
-                    HintText: summary,
-                    LastResultMessage: webResult,
-                    CurrentIndex: 0,
-                    TotalCount: 0,
-                    IsPaused: false,
-                    IsPausing: false,
-                    IsSkipRequested: false,
-                    CanPause: false,
-                    CanSkip: false,
-                    CanStop: false,
-                    ActiveItems: Array.Empty<WorkItem>());
-                Volatile.Write(ref _snapshot, idleSnapshot);
-            }
-
-            stopCts.Dispose();
-            PublishSnapshot(idleSnapshot);
-            _host.ReportWebTrace("", webResult);
         }
 
         return new QueueRunResult(code, summary, code == 0 ? power : 0);
@@ -1228,7 +1349,8 @@ public sealed class MultiGameQueueCoordinator
         var detail = request.Mode switch
         {
             QueueRunMode.Resume => "恢复队列",
-            QueueRunMode.RetryFailed => "补跑失败",
+            QueueRunMode.Recovery => "验证凭证并单独补跑",
+        QueueRunMode.RetryFailed => "补跑失败",
             QueueRunMode.Force => "强制联跑",
             _ => request.SchedulePlan?.WindowStart ?? (request.RequestedItems != null ? "选账号联跑" : "全部联跑")
         };
@@ -1353,14 +1475,7 @@ public sealed class MultiGameQueueCoordinator
 
     private async Task DrainPauseAsync(string banner, CancellationToken token)
     {
-        int clear = 0;
-        while (clear < 4)
-        {
-            await Task.Delay(500, token).ConfigureAwait(false);
-            clear = AnyRunnerBusy() ? 0 : clear + 1;
-            if (clear == 0)
-                UpdateHintOnly("正在暂停 · 等待游戏和辅助程序安全退出，必要时请手动关闭");
-        }
+        await ClearAllGamesAsync(token).ConfigureAwait(false);
 
         QueueSnapshot next;
         lock (_stateLock)
@@ -1383,6 +1498,22 @@ public sealed class MultiGameQueueCoordinator
         _host.ReportWebTrace(next.ActiveItemKey, "已暂停 · 继续时重跑当前账号");
         _host.ReportLog(new LogEvent("INFO", "[双游] " + next.HintText));
         await WaitReadyAsync(token).ConfigureAwait(false);
+    }
+
+    internal static async Task BoundedStop(Func<CancellationToken,Task> stop,TimeSpan timeout,Action<Task>? track=null)
+    {
+        using var bound = new CancellationTokenSource(timeout);
+        var ct=bound.Token;
+        var work=Task.Run(()=>stop(ct));
+        track?.Invoke(work);
+        try { await work.WaitAsync(timeout).ConfigureAwait(false); }
+        catch(OperationCanceledException) when(bound.IsCancellationRequested) { throw new TimeoutException("停止请求超时"); }
+        catch(TimeoutException)
+        {
+            _=bound.CancelAsync();
+            _=work.ContinueWith(t=>_ = t.Exception,TaskContinuationOptions.OnlyOnFaulted);
+            throw;
+        }
     }
 
     private async Task ClearAllGamesAsync(CancellationToken token)
@@ -1410,8 +1541,9 @@ public sealed class MultiGameQueueCoordinator
         }
         catch (TimeoutException)
         {
-            _host.ReportLog(new LogEvent("WARN", "[双游] 强制清理后任务在 30 秒内仍未完成收尾，挂载异常观测继续检查锁状态"));
+            _host.ReportLog(new LogEvent("WARN", "[双游] 强制清理后任务在 30 秒内仍未结束，禁止继续切号"));
             _ = task.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            throw new InvalidOperationException("上一个账号的执行器仍未退出，请确认游戏和助手状态");
         }
         catch (OperationCanceledException)
         {

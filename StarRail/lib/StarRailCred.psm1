@@ -548,7 +548,7 @@ function New-StarRailCredSnapshot {
 
         业务用法：每个账号刚登录成功后立刻各做一次（凭证槽位只有一个，事后无法补）。
     .PARAMETER Name
-        快照名，如 A_100000003。只允许字母数字、下划线、点、短横线。
+        快照名，如 A_100200570。只允许字母数字、下划线、点、短横线。
     .PARAMETER OutDir
         输出目录，默认 <工程根>\out\srcreds。
     .PARAMETER Scope
@@ -560,12 +560,12 @@ function New-StarRailCredSnapshot {
     .OUTPUTS
         PSCustomObject：Name/Path/Uid/ValueCount/PlaintextSize/EncryptedSize/CapturedAt/Scope
     .EXAMPLE
-        New-StarRailCredSnapshot -Name A_100000002 -ExpectedUid 100000002
+        New-StarRailCredSnapshot -Name A_165806047 -ExpectedUid 165806047
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory, HelpMessage = '快照名，如 A_100000003')]
+        [Parameter(Mandatory, HelpMessage = '快照名，如 A_100200570')]
         [ValidateNotNullOrEmpty()]
         [ValidatePattern('^[A-Za-z0-9_.\-]+$')]
         [string] $Name,

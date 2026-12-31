@@ -19,27 +19,47 @@ public sealed class HexToBrushConverter : IValueConverter
     public object ConvertBack(object value, Type targetType, object parameter, string language)
         => throw new NotSupportedException("HexToBrushConverter 只支持单向绑定。");
 
-    /// <summary>把 "#RRGGBB" 转成 Brush；识别不了的值给中性灰兜底，绝不抛异常。</summary>
+    /// <summary>优先从应用资源取共享语义画刷，确保主题热切换时原地变色；非 UI/单测环境返回 null。</summary>
+    private static SolidColorBrush? TryGetThemeBrush(string key)
+    {
+        try
+        {
+            if (Microsoft.UI.Xaml.Application.Current?.Resources is { } res &&
+                res.TryGetValue(key, out var obj) && obj is SolidColorBrush brush)
+                return brush;
+        }
+        catch
+        {
+            // 非 UI / 单测环境回退静态色值
+        }
+        return null;
+    }
+
+    /// <summary>把 "#RRGGBB" 转成 Brush；语义色优先返回共享画刷以配合主题实时切换，识别不了的值给中性灰兜底，绝不抛异常。</summary>
     public static SolidColorBrush FromHex(string? hex)
     {
         if (string.IsNullOrWhiteSpace(hex))
-            return FromThemeHex("#7C8AA8");
+            return TryGetThemeBrush("TextTertiaryBrush") ?? FromThemeHex("#7C8AA8");
 
         var t = hex.Trim();
 
-        // core 旧配色 → 主题亮色（同语义换肤）
+        // core 旧配色与主题语义色 → 优先返回共享画刷（热切换主题时同步变色）
         switch (t.ToUpperInvariant())
         {
             case "#008000":
             case "#208020":
-                return FromThemeHex("#4ADE80");   // SuccessColor：绿
+            case "#4ADE80":
+                return TryGetThemeBrush("SuccessBrush") ?? FromThemeHex("#4ADE80");   // SuccessColor：绿
             case "#C08000":
             case "#C87800":
-                return FromThemeHex("#FBBF24");   // WarnColor：黄/橙
+            case "#FBBF24":
+                return TryGetThemeBrush("WarnBrush") ?? FromThemeHex("#FBBF24");      // WarnColor：黄/橙
             case "#C00000":
-                return FromThemeHex("#F87171");   // DangerColor：红
+            case "#F87171":
+                return TryGetThemeBrush("DangerBrush") ?? FromThemeHex("#F87171");    // DangerColor：红
             case "#888888":
-                return FromThemeHex("#7C8AA8");   // TextTertiaryColor：灰
+            case "#7C8AA8":
+                return TryGetThemeBrush("TextTertiaryBrush") ?? FromThemeHex("#7C8AA8"); // TextTertiaryColor：灰
         }
 
         return FromThemeHex(t);

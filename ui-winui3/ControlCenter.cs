@@ -13,6 +13,8 @@ public sealed partial class MainWindow
     private static string Root=>App.ProjectRoot;
     private static string Prefs=>Path.Combine(Root,"automation.json");
     private bool managing;
+    private bool _suppressCenterNav;
+    private int _currentCenterPage;
     private void InitCenter()
     {
         try
@@ -71,19 +73,44 @@ public sealed partial class MainWindow
         if(action==2 && !SetSuspendState(true,false,false))throw new InvalidOperationException("系统无法休眠");
         if(action==3)Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"shutdown.exe"),"/s /t 0"){UseShellExecute=false,CreateNoWindow=true});
     }
+    private void SetCenterNavSelected(int page)
+    {
+        if (CenterNav == null) return;
+        NavigationViewItem target = page switch
+        {
+            1 => CenterCalendarItem,
+            2 => CenterOrderItem,
+            3 => CenterPolicyItem,
+            4 => CenterBackupItem,
+            5 => CenterHealthItem,
+            6 => CenterLoginHoldsItem,
+            _ => CenterTodayItem,
+        };
+        if (ReferenceEquals(CenterNav.SelectedItem, target)) return;
+        _suppressCenterNav = true;
+        try { CenterNav.SelectedItem = target; }
+        finally { _suppressCenterNav = false; }
+    }
+    private void CenterNav_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (_suppressCenterNav || CenterShell.Visibility != Visibility.Visible) return;
+        if (managing) { SetCenterNavSelected(_currentCenterPage); return; }
+        if (args.SelectedItem is NavigationViewItem item && item.Tag is string tag && int.TryParse(tag, out var page))
+            Draw(page);
+    }
     private void HideCenter()
     {
-        Center.Visibility=Visibility.Collapsed;
+        CenterShell.Visibility=Visibility.Collapsed;
         if(GlobalShell.Visibility!=Visibility.Visible)GameSurface.Visibility=Visibility.Visible;
         CenterButton.Content="双游总览";
     }
     private void OpenCenter(object sender,RoutedEventArgs e)
     {
-        if(Center.Visibility==Visibility.Visible){HideCenter();return;}
+        if(CenterShell.Visibility==Visibility.Visible){HideCenter();return;}
         if(GlobalShell.Visibility==Visibility.Visible)SetGlobal(false);
         CenterButton.Content="返回游戏";
         GameSurface.Visibility=Visibility.Collapsed;
-        Center.Visibility=Visibility.Visible;
+        CenterShell.Visibility=Visibility.Visible;
         Draw(0);
     }
     private static StackPanel Row(params UIElement[] children)
@@ -92,50 +119,52 @@ public sealed partial class MainWindow
         foreach(var child in children)row.Children.Add(child);
         return row;
     }
-    private static TextBlock Txt(string value,double size=14)=>new(){Text=value,FontSize=size,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
+    private static TextBlock Txt(string value,double size=13)=>new(){Text=value,FontSize=size,VerticalAlignment=VerticalAlignment.Center,TextWrapping=TextWrapping.Wrap};
     private StackPanel Card(string title,params UIElement[] children)=>AddCard(CenterBody,title,children);
     private static StackPanel AddCard(StackPanel body,string title,params UIElement[] children)
     {
-        var panel=new StackPanel{Spacing=10};
-        panel.Children.Add(Txt(title,19));
+        var panel=new StackPanel{Spacing=12};
+        panel.Children.Add(new TextBlock{Text=title,Style=(Style)Application.Current.Resources["CardTitleStyle"]});
         foreach(var child in children)panel.Children.Add(child);
         body.Children.Add(new Border{Style=(Style)Application.Current.Resources["CardStyle"],Child=panel});
         return panel;
     }
     private Button Btn(string text,Action clicked)
     {
-        var b=new Button{Content=text};
+        var b=new Button{Content=text,Style=(Style)Application.Current.Resources["AppSecondaryButtonStyle"]};
         b.Click+=(_,_)=>{try{clicked();}catch(Exception ex){GameHint.Text=ex.Message;}};
         return b;
     }
     private async Task Protect(Func<Task> action)
     {
         if(Busy || managing || _runsInFlight!=0){GameHint.Text="请等待当前任务结束";return;}
-        managing=true;CenterBody.IsHitTestVisible=false;
+        managing=true;CenterBody.IsHitTestVisible=false;CenterNav.IsHitTestVisible=false;
         try{await action();}
         catch(Exception ex){GameHint.Text=ex.Message;}
-        finally{managing=false;CenterBody.IsHitTestVisible=true;}
+        finally{managing=false;CenterBody.IsHitTestVisible=true;CenterNav.IsHitTestVisible=true;}
     }
     private async Task<bool> Confirm(string title,string message)
     {
-        var dlg=new ContentDialog{RequestedTheme=RootGrid.RequestedTheme,XamlRoot=RootGrid.XamlRoot,Title=title,Content=message,PrimaryButtonText="确认",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close};
+        var dlg=new ContentDialog{XamlRoot=RootGrid.XamlRoot,Title=title,Content=message,PrimaryButtonText="确认",CloseButtonText="取消",DefaultButton=ContentDialogButton.Close};
+        App.ApplyDialogTheme(dlg);
         return await dlg.ShowAsync()==ContentDialogResult.Primary;
     }
     private void Draw(int page)
     {
-        CenterBody.Children.Clear();Center.ChangeView(null,0,null);
+        _currentCenterPage = page;
+        SetCenterNavSelected(page);
+        CenterBody.Children.Clear();CenterScroll.ChangeView(null,0,null);
         try
         {
-            var tabs=Row();
-            var names=new[]{"今日任务","日历","账号顺序","自动化","配置备份","健康检查"};
-            for(int i=0;i<names.Length;i++)
+            var pageTitles = new[] { "今日任务", "执行日历", "账号顺序", "自动化", "配置备份", "健康检查", "掉线账号" };
+            if (page >= 0 && page < pageTitles.Length)
             {
-                int index=i;
-                var b=Btn(names[i],()=>Draw(index));
-                if(i==page)b.Style=(Style)Application.Current.Resources["AccentButtonStyle"];
-                tabs.Children.Add(b);
+                CenterBody.Children.Add(new TextBlock
+                {
+                    Text = pageTitles[page],
+                    Style = (Style)Application.Current.Resources["PageTitleStyle"]
+                });
             }
-            CenterBody.Children.Add(tabs);
             var a=Automation.Load(Root);
             var s=AppSettingsService.Load(Root).Schedule;
             if(page==0)
@@ -178,6 +207,7 @@ public sealed partial class MainWindow
             if(page==2)OrderPage(a);
             if(page==3)PolicyPage(a,s);
             if(page==4)BackupPage();
+            if(page==6)DrawLoginHolds();
             if(page==5){
                 var report=Txt("正在检查运行状态与资源…");
                 report.IsTextSelectionEnabled=true;
@@ -186,6 +216,36 @@ public sealed partial class MainWindow
             }
         }
         catch(Exception ex){CenterBody.Children.Add(Txt("无法加载 · "+ex.Message));}
+    }
+    private void DrawLoginHolds()
+    {
+        if (!LoginHolds.TryLoad(Root,out var rows))
+        {
+            Card("记录异常", Txt(LoginHolds.Warning),Btn("恢复本机备份",()=>_=Protect(async()=>{
+                if(await Confirm("恢复掉线记录","保留损坏文件副本，并恢复最近可用记录。恢复后请核对暂停名单。"))
+                { LoginHolds.RestoreBackup(Root); Draw(6); }
+            })));
+            return;
+        }
+        Card("掉线账号",Txt("手动登录并退出，再采集新凭证。星铁另存后需登记同一份快照。验证会运行游戏及所选日常，遵守登录间隔，结束后不会关机。"), Btn("刷新",()=>Draw(6)));
+        int shown = 0;
+        foreach (var account in QueueAccounts().OrderBy(a => rows.GetValueOrDefault(a.Key)?.RestoredAt != null))
+        {
+            if (!rows.TryGetValue(account.Key, out var entry)) continue;
+            shown++;
+            var title = (account.Rail ? "星铁 · " : "原神 · ") + account.Label;
+            var card = Card(title, Txt($"检测到登录失效  {entry.DetectedAt:yyyy-MM-dd HH:mm}"),
+                Txt(entry.RestoredAt is { } at ? $"验证通过  {at:yyyy-MM-dd HH:mm}" : entry.Pending ? "已登记新凭证，待验证" : entry.Candidate!=null ? "已采集，请登记新快照" : LoginHolds.Guidance));
+            if (entry.Pending && account.Enabled)
+                card.Children.Add(Btn("验证并单独补跑",()=>_=Protect(async()=>{
+                    if (!await Confirm("单独补跑", "仅执行 " + title + "，将启动游戏。")) return;
+                    if (Busy || _runsInFlight != 0 || LoginHolds.Load(Root).GetValueOrDefault(account.Key)!=entry) return;
+                    var result = await RunDualAsync(null,"verify",new List<WorkItem>{account.Item});
+                    GameHint.Text = result.Message;
+                    Draw(6);
+                })));
+        }
+        if (shown == 0) Card("暂无掉线记录");
     }
     private sealed record QueueAccount(string Key,string Name,string Note,bool Enabled,bool RenewOnly)
     {
@@ -204,8 +264,9 @@ public sealed partial class MainWindow
             using var doc=JsonDocument.Parse(File.ReadAllText(path));
             foreach(var row in doc.RootElement.GetProperty("accounts").EnumerateArray()){
                 var uid=row.GetProperty("uid").ToString();
+                var enabled=row.TryGetProperty("enabled",out var en) && en.ValueKind==JsonValueKind.False ? false : true;
                 list.Add(new("R:"+uid,row.GetProperty("name").ToString(),
-                    row.TryGetProperty("note",out var note)?note.ToString():"",true,false));
+                    row.TryGetProperty("note",out var note)?note.ToString():"",enabled,false));
             }
         }
         return list;
@@ -215,6 +276,7 @@ public sealed partial class MainWindow
         .ThenBy(x=>a.Order.IndexOf(x.Key) is int n && n>=0?n:int.MaxValue).ToList();
     private void OrderPage(Automation a)
     {
+        var baseRev = ConfigRevision.ComputeAutomation(a);
         var lists=new List<ListView>();
         var timeoutControls=new Dictionary<string,NumberBox>();
         Card("联跑顺序",Txt("每个游戏内拖动或使用上下移。勾选表示允许参与定时，实际运行还需加入每日计划。手动联跑不受勾选限制。每个账号可设 1～360 分钟，填 0 跟随自动化里的默认超时。"));
@@ -241,19 +303,19 @@ public sealed partial class MainWindow
         }
         CenterBody.Children.Add(Btn("保存顺序、开关和超时",()=>_=Protect(()=>{
             var boxes=lists.SelectMany(x=>x.Items.Cast<StackPanel>()).Select(x=>(CheckBox)x.Children[0]).ToArray();
-            var latest=Automation.Load(Root);
-            if(!latest.AccountTimeouts.OrderBy(x=>x.Key).SequenceEqual(a.AccountTimeouts.OrderBy(x=>x.Key)))
-                throw new InvalidOperationException("超时设置已变化，请重新打开账号顺序页");
-            foreach(var pair in timeoutControls)
+            baseRev = ConfigStore.UpdateAutomationChecked(Root, baseRev, latest =>
             {
-                double value=pair.Value.Value;
-                if(!double.IsInteger(value))throw new InvalidOperationException("超时请填写整数分钟");
-                latest.SetMinutes(pair.Key,checked((int)value));
-            }
-            a=latest;
-            a.Order=boxes.Select(x=>(string)x.Tag).ToList();
-            a.Excluded=boxes.Where(x=>x.IsChecked!=true).Select(x=>(string)x.Tag).ToList();
-            Automation.Save(Prefs,a);GameHint.Text="顺序、开关和超时已保存";return Task.CompletedTask;
+                foreach (var pair in timeoutControls)
+                {
+                    double value = pair.Value.Value;
+                    if (!double.IsInteger(value)) throw new InvalidOperationException("超时请填写整数分钟");
+                    latest.SetMinutes(pair.Key, checked((int)value));
+                }
+                latest.Order = boxes.Select(x => (string)x.Tag).ToList();
+                latest.Excluded = boxes.Where(x => x.IsChecked != true).Select(x => (string)x.Tag).ToList();
+            });
+            GameHint.Text = "顺序、开关和超时已保存";
+            return Task.CompletedTask;
         })));
     }
     private static ComboBox Pick(int index,params string[] choices)=>new(){ItemsSource=choices,SelectedIndex=index};
@@ -266,6 +328,7 @@ public sealed partial class MainWindow
     }
     private void PolicyPage(Automation a,ScheduleSettings s)
     {
+        var baseRev = ConfigRevision.ComputeAutomation(a);
         var retry=Number("每号失败重试",0,3,a.Retries);
         var timeout=Number("默认超时（分钟）",1,360,a.Timeout);
         var keep=Number("日志保留（天）",7,365,a.Retain);
@@ -273,8 +336,14 @@ public sealed partial class MainWindow
         var missed=Check("登录或启动后补执行今日错过的计划",a.CatchUp);
         var after=Pick(a.After,"保持开机","退出助手","休眠","关机");
         var theme=Pick(a.Theme,"深色","浅色","跟随系统");
-        Card("队列设置",Row(retry,timeout,keep),makeup,missed,Row(Txt("全部成功后"),after,Txt("主题 · 重启生效"),theme),
+        Card("队列设置",Row(retry,timeout,keep),makeup,missed,Row(Txt("全部成功后"),after,Txt("主题 · 实时生效"),theme),
             Txt("休眠和关机前有 60 秒倒计时，点击停止取消。开机补执行需在全局设置启用自启动。"));
+        var gIdle=Number("原神静默（分）",1,360,a.GenshinIdle);
+        var rIdle=Number("星铁静默（分）",1,360,a.RailIdle);
+        var launch=Number("原神启动（秒）",30,900,a.StartSeconds);
+        var login=Number("登录核验（秒）",30,900,a.LoginSeconds);
+        var ready=Number("BetterGI（秒）",30,900,a.BgiSeconds);
+        Card("阶段超时", Row(launch,login,ready),Row(gIdle,rIdle),Txt("长路线、长战斗可调高静默时间，单号总时限仍生效。"));
         var box=Card("每日附加计划",Txt("沿用主计划账号名单与总开关。每个时间可单独选顺序，当天成功的账号自动去重。请先在全局设置应用主计划。"));
         var entries=new List<(TextBox time,ComboBox mode)>();
         void Add(string time,int mode)
@@ -287,36 +356,103 @@ public sealed partial class MainWindow
         }
         foreach(var slot in a.Slots)Add(slot.Time,slot.Mode);
         CenterBody.Children.Add(Row(Btn("添加时段",()=>Add("18:00",1)),Btn("保存并应用",()=>_=Protect(async()=>{
-            var updated=Automation.Load(Root);
-            if(updated.Timeout!=a.Timeout)throw new InvalidOperationException("默认超时已变化，请重新打开自动化页");
-            a=updated;
+            var latestCheck = Automation.Load(Root);
+            if (!string.Equals(ConfigRevision.ComputeAutomation(latestCheck), baseRev, StringComparison.Ordinal))
+                throw new ConfigConflictException("自动化设置已在其他位置（如网页端）更新，请重新打开自动化页。");
             var slots=entries.Select(x=>new ExtraSlot(AppSettingsService.TimeText(AppSettingsService.ParseTime(x.time.Text)),x.mode.SelectedIndex)).ToList();
             if(slots.Count>20 || slots.Select(x=>x.Time).Append(s.WindowStart).Distinct().Count()!=slots.Count+1)throw new InvalidOperationException("时间重复或超过 20 组");
             if(slots.Any(x=>x.Mode!=0 && s.RailUids.Length==0 || x.Mode!=3 && s.AccountIds is {Length:0}))throw new InvalidOperationException("请先在主计划选择相应账号");
-            a.Slots=slots;a.Retries=checked((int)retry.Value);a.Timeout=checked((int)timeout.Value);a.Retain=checked((int)keep.Value);
-            a.Applied=true;a.Makeup=makeup.IsChecked==true;a.CatchUp=missed.IsChecked==true;a.Theme=theme.SelectedIndex;a.After=after.SelectedIndex;
-            var old=Automation.Load(Root);
-            if(a.CatchUp && s.Enabled && a.Due(s,DayRun.Load(Root,DateTime.Today),DateTime.Now,true)!=null &&
+            var retries = checked((int)retry.Value);
+            var timeoutVal = checked((int)timeout.Value);
+            var gIdleVal = checked((int)gIdle.Value);
+            var rIdleVal = checked((int)rIdle.Value);
+            var startSecVal = checked((int)launch.Value);
+            var loginSecVal = checked((int)login.Value);
+            var bgiSecVal = checked((int)ready.Value);
+            var retain = checked((int)keep.Value);
+            var makeupVal = makeup.IsChecked == true;
+            var catchUpVal = missed.IsChecked == true;
+            var themeVal = theme.SelectedIndex;
+            var afterVal = after.SelectedIndex;
+            var candidate = JsonSerializer.Deserialize<Automation>(JsonSerializer.Serialize(latestCheck))!;
+            candidate.Slots = slots;
+            candidate.Retries = retries;
+            candidate.Timeout = timeoutVal;
+            candidate.GenshinIdle = gIdleVal;
+            candidate.RailIdle = rIdleVal;
+            candidate.StartSeconds = startSecVal;
+            candidate.LoginSeconds = loginSecVal;
+            candidate.BgiSeconds = bgiSecVal;
+            candidate.Retain = retain;
+            candidate.Applied = true;
+            candidate.Makeup = makeupVal;
+            candidate.CatchUp = catchUpVal;
+            candidate.Theme = themeVal;
+            candidate.After = afterVal;
+            if(candidate.CatchUp && s.Enabled && candidate.Due(s,DayRun.Load(Root,DateTime.Today),DateTime.Now,true)!=null &&
                 !await Confirm("今天有已过时间的计划","保存后可能立即启动游戏执行补跑，确认应用？"))return;
-            if(s.Enabled)await Task.Run(()=>Register(a,s));
-            try{Automation.Save(Prefs,a);}catch{if(s.Enabled)await Task.Run(()=>Register(old,s));throw;}
-            GameHint.Text="自动化设置已保存";
+            if (s.Enabled) await Task.Run(() => Register(candidate, s));
+            try
+            {
+                baseRev = ConfigStore.UpdateAutomationChecked(Root, baseRev, latest =>
+                {
+                    latest.Slots = slots;
+                    latest.Retries = retries;
+                    latest.Timeout = timeoutVal;
+                    latest.GenshinIdle = gIdleVal;
+                    latest.RailIdle = rIdleVal;
+                    latest.StartSeconds = startSecVal;
+                    latest.LoginSeconds = loginSecVal;
+                    latest.BgiSeconds = bgiSecVal;
+                    latest.Retain = retain;
+                    latest.Applied = true;
+                    latest.Makeup = makeupVal;
+                    latest.CatchUp = catchUpVal;
+                    latest.Theme = themeVal;
+                    latest.After = afterVal;
+                });
+            }
+            catch
+            {
+                if (s.Enabled)
+                {
+                    try
+                    {
+                        var rollbackAuto = latestCheck;
+                        try { rollbackAuto = Automation.Load(Root); } catch { }
+                        await Task.Run(() => Register(rollbackAuto, s));
+                    }
+                    catch { }
+                }
+                throw;
+            }
+            ApplyThemeNow(themeVal);
+            GameHint.Text = "自动化设置已保存";
         }))));
     }
     internal void MessagesPage(StackPanel body)
     {
         body.Children.Clear();
         var initial=Automation.Load(Root);
+        var baseRev = ConfigRevision.ComputeAutomation(initial);
         var feedback=Txt("");
         var details=Check("报告中显示成功账号逐号明细",initial.Details);
         var direct=Check("QQ 官方接口直连，异常解析时使用阿里公共 DNS",initial.Direct);
         var prefix=new TextBox{Header="自定义消息前缀",MaxLength=36,Text=initial.Prefix};
         AddCard(body,"推送高级选项",details,prefix,direct,Txt("各场景推送开关请在上方的「通知分类开关」卡片中统一管理；此处设置报告详略、自定义前缀与接口直连。"));
         body.Children.Add(Btn("保存高级选项",()=>_=Protect(()=>{
-            var a=Automation.Load(Root);
-            a.Prefix=prefix.Text;a.Details=details.IsChecked==true;a.Direct=direct.IsChecked==true;
-            Automation.Save(Prefs,a);
-            QqNotifyService.Direct=a.Direct;feedback.Text=GameHint.Text="推送高级选项已保存";return Task.CompletedTask;
+            var nextPrefix = prefix.Text;
+            var nextDetails = details.IsChecked == true;
+            var nextDirect = direct.IsChecked == true;
+            baseRev = ConfigStore.UpdateAutomationChecked(Root, baseRev, x =>
+            {
+                x.Prefix = nextPrefix;
+                x.Details = nextDetails;
+                x.Direct = nextDirect;
+            });
+            QqNotifyService.Direct = nextDirect;
+            feedback.Text = GameHint.Text = "推送高级选项已保存";
+            return Task.CompletedTask;
         })));
         body.Children.Add(feedback);
         var log=AddCard(body,"最近 30 条发送记录");

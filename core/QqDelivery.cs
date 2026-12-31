@@ -57,6 +57,7 @@ public static class QqDelivery
         public string Title {get;set;}="";
         public string Target {get;set;}="";
         public string Payload {get;set;}="";
+        public bool ExpiryEvent {get;set;}
         public int Count {get;set;}
         public DateTime Next {get;set;}
         public QqNotifyCategory? Category {get;set;}
@@ -65,15 +66,52 @@ public static class QqDelivery
     static string Hash(string s)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
     static string Dir(string root)=>Path.Combine(root,"out","qq-history");
     public static IEnumerable<Entry> Recent(string root)=>Directory.Exists(Dir(root))?
-        Directory.EnumerateFiles(Dir(root),"*.json").OrderDescending().Take(30).Select(Automation.Read<Entry>):[];
+        Directory.EnumerateFiles(Dir(root),"*.json").OrderDescending().Take(30).Select(path=>{
+            try {return Automation.Read<Entry>(path);}
+            catch(Exception){return new Entry{State="记录不可读",Title="需检查队列文件"};}
+        }):[];
     public static bool Retry(string reason)=>reason.StartsWith("[未发送]",StringComparison.Ordinal);
     public static Task Send(string root,QqNotifySettings cfg,QqNotifyCategory category,string text,Action<string> log)
         => Deliver(root,cfg,category,text,log,body=>QqNotifyService.SendAsync(cfg,body));
+    static bool OwnsAlert(string path,string target)
+    {
+        try {
+            var e=Automation.Read<Entry>(path);
+            if(e.Target!=target || e.Category!=QqNotifyCategory.FailureAlert)return false;
+            if(e.State is "成功" or "发送中或结果未知" or "结果未知，未重发")return e.Count>0;
+            if(e.State is not ("等待" or "待补发") || e.Created<DateTime.Now.AddHours(-24))return false;
+            return ProtectedData.Unprotect(Convert.FromBase64String(e.Payload),null,DataProtectionScope.CurrentUser).Length>0;
+        } catch(Exception){return false;}
+    }
+    public static async Task QueueExpiry(string root,QqNotifySettings cfg,string key,Action<string> log,
+        Func<string,Task<(bool Ok,string Message)>>? sender=null)
+    {
+        if(LoginHolds.Load(root).GetValueOrDefault(key) is not {RestoredAt:null,AlertPending:true} hold) return;
+        var text=(key.StartsWith("R:")?"星铁":"原神")+GroupReport.Tail(key[2..])+" · "+LoginHolds.Guidance;
+        await Deliver(root,cfg,QqNotifyCategory.FailureAlert,text,log,
+            sender ?? (body=>QqNotifyService.SendAsync(cfg,body)),
+            key+"-"+hold.DetectedAt.UtcTicks,()=>LoginHolds.AcknowledgeAlert(root,key,hold.DetectedAt));
+    }
+    // Only retryable, encrypted entries have a mirror. Remove it BEFORE attempting a send.
+    static void RecoverPending(string dir,string target,Action<string> log)
+    {
+        foreach(var mirror in Directory.EnumerateFiles(dir,"*.json.pending")){
+            var file=mirror[..^8];
+            try{
+                var copy=Automation.Read<Entry>(mirror);
+                if(copy.Target!=target || copy.State is not ("等待" or "待补发") || !OwnsAlert(mirror,target))continue;
+                if(OwnsAlert(file,target))continue;
+                Automation.Save(file,copy);
+                log("已从加密备份恢复待发提醒");
+            }catch(Exception){log("提醒备份不可读，保留现场");}
+        }
+    }
     public static Task FlushPendingAsync(string root,QqNotifySettings cfg,Action<string> log)
         => Deliver(root,cfg,null,null,log,body=>QqNotifyService.SendAsync(cfg,body));
     internal static Task Deliver(string root,QqNotifySettings cfg,string? text,Action<string> log,Func<string,Task<(bool Ok,string Message)>> send)
         => Deliver(root,cfg,null,text,log,send);
-    internal static async Task Deliver(string root,QqNotifySettings cfg,QqNotifyCategory? category,string? text,Action<string> log,Func<string,Task<(bool Ok,string Message)>> send)
+    internal static async Task Deliver(string root,QqNotifySettings cfg,QqNotifyCategory? category,string? text,Action<string> log,Func<string,Task<(bool Ok,string Message)>> send,
+        string? eventId=null, Action? queued=null)
     {
         // 统一拦截网关：在任何落盘与 DPAPI 加密入队之前执行，被关闭分类绝不写入补发队列。
         if(text!=null && category.HasValue)
@@ -93,37 +131,51 @@ public static class QqDelivery
             QqNotifyService.Direct=a.Direct;
             var target=Hash(cfg.AppId+"|"+cfg.GroupOpenId+"|"+cfg.BaseUrl);
             var dir=Directory.CreateDirectory(Dir(root)).FullName;
+            RecoverPending(dir,target,log);
             var files=new List<string>();
             if(text!=null)
             {
                 var message=a.Prefix+text;
-                var hash=Hash(target+message);
-                if(Directory.EnumerateFiles(dir,"*-"+hash+".json").Any(x=>File.GetLastWriteTime(x)>DateTime.Now.AddMinutes(-2)))return;
-                var path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMddHHmmssfff")+"-"+hash+".json");
+                var hash=Hash(target+(eventId??message));
+                if(Directory.EnumerateFiles(dir,"*-"+hash+".json").Any(x=>eventId!=null ? OwnsAlert(x,target) : File.GetLastWriteTime(x)>DateTime.Now.AddMinutes(-2)))
+                {
+                    queued?.Invoke();
+                    return;
+                }
+                var path=Path.Combine(dir,DateTime.Now.ToString("yyyyMMddHHmmssfff")+"-"+Guid.NewGuid().ToString("N")+"-"+hash+".json");
                 var title=text.StartsWith("【") && text.IndexOf('】') is >0 and <24?text[..(text.IndexOf('】')+1)]:"账号通知";
-                var entry=new Entry{Title=title,Target=target,Category=category,Payload=Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(message),null,DataProtectionScope.CurrentUser))};
+                var entry=new Entry{ExpiryEvent=eventId!=null,Title=title,Target=target,Category=category,Payload=Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(message),null,DataProtectionScope.CurrentUser))};
                 Automation.Save(path,entry);files.Add(path);
+                if(eventId!=null)Automation.Save(path+".pending",entry);
+                queued?.Invoke(); // The encrypted queue now owns retries.
             }
             else files.AddRange(Directory.EnumerateFiles(dir,"*.json").Where(x=>File.GetLastWriteTime(x)>DateTime.Now.AddHours(-24)).Order());
             foreach(var f in files)
             {
-                var e=Automation.Read<Entry>(f);
+                Entry e;
+                try {e=Automation.Read<Entry>(f);}
+                catch(Exception){log("QQ 队列记录损坏，已跳过并保留现场");continue;}
                 if(e.Target!=target || e.Next>DateTime.Now || e.State is not ("等待" or "待补发") || e.Created<DateTime.Now.AddHours(-24))continue;
                 if(text==null && e.Category.HasValue && !cfg.IsCategoryEnabled(e.Category.Value))
                 {
+                    File.Delete(f+".pending");
                     e.State="已跳过（分类关闭）";
                     e.Payload="";
                     Automation.Save(f,e);
                     log($"[QQ] 分类「{QqNotifyCategoryInfo.DisplayName(e.Category.Value)}」({e.Category.Value}) 已关闭，取消待补发条目");
                     continue;
                 }
-                var body=Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(e.Payload),null,DataProtectionScope.CurrentUser));
+                string body;
+                try {body=Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(e.Payload),null,DataProtectionScope.CurrentUser));}
+                catch(Exception){log("QQ 队列内容无法读取，已跳过");continue;}
                 e.Count++; e.State="发送中或结果未知";Automation.Save(f,e);
+                if(e.ExpiryEvent)File.Delete(f+".pending");
                 var result=await send(body);
                 e.State=result.Ok?"成功":Retry(result.Message) && e.Count<4?"待补发":result.Message.StartsWith("[结果未知]")?"结果未知，未重发":"失败";
                 e.Next=DateTime.Now.AddMinutes(e.Count switch{1=>1,2=>5,_=>15});
                 if(e.State!="待补发")e.Payload="";
                 Automation.Save(f,e);
+                if(e.State=="待补发" && e.ExpiryEvent)Automation.Save(f+".pending",e);
                 log(result.Message);
             }
         }

@@ -29,8 +29,8 @@ public partial class App : Application
         {
             var asm = typeof(App).Assembly;
             var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            var raw = (info ?? asm.GetName().Version?.ToString() ?? "3.3.6").Split('+')[0].Trim();
-            if (string.IsNullOrEmpty(raw)) return "V3.3.6";
+            var raw = (info ?? asm.GetName().Version?.ToString() ?? "3.4.0").Split('+')[0].Trim();
+            if (string.IsNullOrEmpty(raw)) return "V3.4.0";
             return raw[0] is 'V' or 'v' ? "V" + raw[1..] : "V" + raw;
         }
     }
@@ -439,31 +439,72 @@ public partial class App : Application
     }
 
     internal static bool Light;
-    internal static void SetPalette()
+
+    internal static bool ResolveIsLight(int themeMode)
+        => themeMode == 1 || (themeMode == 2 &&
+            new Windows.UI.ViewManagement.UISettings()
+                .GetColorValue(Windows.UI.ViewManagement.UIColorType.Background).R > 128);
+
+    internal static bool SetPalette(int? themeOverride = null)
     {
         try
         {
-            var a=Automation.Load(ProjectRoot);
-            QqNotifyService.Direct=a.Direct;
-            bool light=a.Theme==1 || (a.Theme==2 && new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Background).R>128);
-            if(light)
+            int mode;
+            if (themeOverride.HasValue)
             {
-                Light=true;
-                var palette=new Dictionary<string,uint>{
-                    ["TextPrimary"]=0xff16283d,["TextSecondary"]=0xff354e6a,["TextTertiary"]=0xff51657b,
-                    ["Accent"]=0xff245ec3,["Success"]=0xff10683b,["Warn"]=0xff8e5100,["Danger"]=0xffa7192c,
-                    ["Info"]=0xff185cb0,["Step"]=0xff6147a9,["Bgi"]=0xff08795c,["CardBackground"]=0xeaffffff,
-                    ["CardBorder"]=0x24093565,["PillBackground"]=0x10205ab0,["Hairline"]=0x22093565,["ButtonSubtle"]=0x19114680};
-                foreach(var pair in palette)
+                mode = themeOverride.Value;
+            }
+            else
+            {
+                var a = Automation.Load(ProjectRoot);
+                QqNotifyService.Direct = a.Direct;
+                mode = a.Theme;
+            }
+
+            bool light = ResolveIsLight(mode);
+            Light = light;
+            Dictionary<string, uint> palette = light
+                ? new Dictionary<string, uint>
                 {
-                    uint color=pair.Value;
-                    if(Application.Current.Resources[pair.Key+"Brush"] is Microsoft.UI.Xaml.Media.SolidColorBrush b)
-                        b.Color=Windows.UI.Color.FromArgb((byte)(color>>24),(byte)(color>>16),(byte)(color>>8),(byte)color);
+                    ["TextPrimary"] = 0xff16283d, ["TextSecondary"] = 0xff354e6a, ["TextTertiary"] = 0xff51657b,
+                    ["Accent"] = 0xff245ec3, ["Success"] = 0xff10683b, ["Warn"] = 0xff8e5100, ["Danger"] = 0xffa7192c,
+                    ["Info"] = 0xff185cb0, ["Step"] = 0xff6147a9, ["Bgi"] = 0xff08795c, ["CardBackground"] = 0xeaffffff,
+                    ["CardBorder"] = 0x24093565, ["PillBackground"] = 0x10205ab0, ["Hairline"] = 0x22093565, ["ButtonSubtle"] = 0x19114680,
+                }
+                : new Dictionary<string, uint>
+                {
+                    ["TextPrimary"] = 0xfff3f5fa, ["TextSecondary"] = 0xffb8c0d2, ["TextTertiary"] = 0xff8a94aa,
+                    ["Accent"] = 0xff8aa4e8, ["Success"] = 0xff6ccb5f, ["Warn"] = 0xfff5c242, ["Danger"] = 0xffff99a4,
+                    ["Info"] = 0xff7cc4fa, ["Step"] = 0xffb5a8f6, ["Bgi"] = 0xff4cd3a9, ["CardBackground"] = 0x0effffff,
+                    ["CardBorder"] = 0x19ffffff, ["PillBackground"] = 0x14ffffff, ["Hairline"] = 0x19ffffff, ["ButtonSubtle"] = 0x14ffffff,
+                };
+
+            if (Application.Current?.Resources is { } res)
+            {
+                foreach (var pair in palette)
+                {
+                    uint color = pair.Value;
+                    if (res.TryGetValue(pair.Key + "Brush", out var obj) &&
+                        obj is Microsoft.UI.Xaml.Media.SolidColorBrush b)
+                    {
+                        b.Color = Windows.UI.Color.FromArgb((byte)(color >> 24), (byte)(color >> 16), (byte)(color >> 8), (byte)color);
+                    }
                 }
             }
+            return light;
         }
-        catch(Exception e){CrashLog("外观设置",e);}
+        catch (Exception e)
+        {
+            CrashLog("外观设置", e);
+            return Light;
+        }
+    }
 
+    internal static void ApplyDialogTheme(Microsoft.UI.Xaml.Controls.ContentDialog dialog)
+    {
+        dialog.RequestedTheme = ActiveWindow is MainWindow mw
+            ? mw.CurrentElementTheme
+            : (Light ? ElementTheme.Light : ElementTheme.Dark);
     }
 
     public App()

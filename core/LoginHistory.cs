@@ -157,7 +157,7 @@ public static class LoginHistoryService
                 var path = Path(projectRoot);
                 File.Copy(path, $"{path}.bak-{Guid.NewGuid():N}");
             }
-            if (history.LastLogin.TryGetValue(accountId, out var last) && last?.LoginAt > at) return;
+            if (history.LastLogin.TryGetValue(accountId, out var last) && last?.LoginAt >= at) return;
             history.LastLogin[accountId] = new LastLogin { LoginAt = at, Source = source };
             Save(projectRoot, history);
         });

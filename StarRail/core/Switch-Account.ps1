@@ -28,6 +28,7 @@ param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string] $Snapshot,
     [Parameter(Mandatory)][ValidatePattern('^\d+$')][string] $TargetUid,
     [switch] $DryRun,
+    [string] $VerifySnapshot = '',
     [switch] $NoRenewCred,
     [switch] $KeepGameRunning
 )
@@ -36,6 +37,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$cruiseRoot=Split-Path -Parent $root
+. (Join-Path $cruiseRoot 'lib/LoginGuard.ps1')
+
 Import-Module (Join-Path $root 'lib\Audit.psm1')
 Import-Module (Join-Path $root 'lib\StarRailCred.psm1')
 Import-Module (Join-Path $root 'lib\PhaseLock.psm1')
@@ -71,18 +75,31 @@ try {
     } else {
         Join-Path $outDir "$Snapshot.lkcred"
     }
-    if (-not (Test-Path -LiteralPath $snapPath)) { throw "找不到快照：$snapPath" }
 
+
+    if(!$DryRun -and !$KeepGameRunning){
+        if(!$env:CRUISE_OWNER_DIR){$env:CRUISE_OWNER_DIR=Join-Path $root 'out/single-ownership'}
+        foreach($runningGame in @(Get-Process -Name StarRail -ErrorAction SilentlyContinue)){Assert-CruiseProcess $runningGame}
+    }
     # 恢复前当前 UID（用于「恢复前后 UID」证明）
     $uidBefore = Get-StarRailLiveUid
     Write-SwitchLog "恢复前 App_LastUserID=$uidBefore"
 
     # 快照安全元数据（不含任何凭证明文 / 密文）
+    if (!$DryRun) {
+        Assert-CruiseReady $cruiseRoot "R:$TargetUid" $VerifySnapshot
+        if ($VerifySnapshot -and $VerifySnapshot -cne 'original' -and [IO.Path]::GetFileName($snapPath) -cne $VerifySnapshot){throw '实际快照不匹配'}
+    }
+    if (!$DryRun -and !$VerifySnapshot) {
+        $replayed=Complete-CruiseIndex $outDir $TargetUid
+        if($replayed){$snapPath=Join-Path $outDir $replayed.NewSnapshot}
+    }
+    if (!(Test-Path -LiteralPath $snapPath -PathType Leaf)) {throw "找不到快照：$snapPath"}
     $info = Get-StarRailSnapshotInfo -Path $snapPath
     Write-SwitchLog "快照元数据: name=$($info.Name) game=$($info.Game) uid=$($info.Uid) valueCount=$($info.ValueCount) capturedAtUtc=$($info.CapturedAtUtc)"
 
     # ── 阶段 0（2026-12-11 设计更正：**先续期、后切号**）────────────────────
-    # 0a) 续期：先抓「当前账号」的新鲜 .lkcred（游戏可能还开着 → 捕获允许 -Force，
+    # 0a) 续期：仅对未处理、可复核的本次交棒捕获 .lkcred（游戏可能还开着 → 捕获允许 -Force，
     #     紧接着就关游戏、抓到的是登录后的稳定值；**-ExpectedUid 硬校验绝不绕过**）。
     #     m7a 未完全退出（active_run 非空 / gui_running=true）或护栏失败路径不续期。
     #     续期必须在 ②（B1 恢复凭证）之前完成；失败/被拒不阻断切号，但如实记录。
@@ -92,24 +109,15 @@ try {
         if ([string]::IsNullOrWhiteSpace([string]$uidBefore)) {
             Write-SwitchLog '0a 续期跳过：读不到当前登录 UID（App_LastUserID_*）。'
         } else {
-            $ctx = Get-M7ASwitchRenewalContext -CurrentUid ([string]$uidBefore)
-            Write-SwitchLog "0a 续期（先续期、后切号）：当前账号 UID=$uidBefore 判定上下文=$($ctx.Context)"
             try {
-                # 「小助手完全退出」前置检查 = 所有已绑定实例都空闲（一账号一实例，不依赖任何默认路径）
-                $renew = Invoke-M7ACredRenewal -TargetUid ([string]$uidBefore) -ExpectedUid ([string]$uidBefore) `
-                    -VerdictCode $ctx.VerdictCode -Reason $ctx.Reason -ExitCode $ctx.ExitCode `
-                    -CurrentUid ([string]$uidBefore) -OutDir $outDir -AllBoundInstances
-                Write-SwitchLog "0a 续期结果: renewed=$($renew.Renewed) category=$($renew.ReasonCategory) gameRunning=$($renew.GameRunningAtCapture) capturedAtUtc=$($renew.CapturedAtUtc) targetUid=$($renew.TargetUid) actualUid=$($renew.ActualUid) path=$($renew.SnapshotPath) valueCount=$($renew.ValueCount)"
-                Write-SwitchLog "0a 续期原因: $($renew.Reason)"
-                if ($renew.Renewed -and $null -ne (Get-Command -Name 'Update-StarRailAccountToLatestSnapshot' -ErrorAction SilentlyContinue)) {
-                    # 续期成功 → 清单自动指向最新快照（失败只记日志，绝不影响切号）
-                    try {
-                        $upd = Update-StarRailAccountToLatestSnapshot -TargetUid ([string]$uidBefore) -OutDir $outDir
-                        Write-SwitchLog "0a 续期后清单指向最新快照: updated=$($upd.Updated) $($upd.OldSnapshot) -> $($upd.NewSnapshot)（$($upd.OldCapturedAtUtc) -> $($upd.NewCapturedAtUtc)）"
-                    }
-                    catch {
-                        Write-SwitchLog ('0a 续期后清单指向最新快照失败（只记录，不影响切号）：' + $_.Exception.Message)
-                    }
+                Assert-CruiseReady $cruiseRoot "R:$uidBefore"
+                $ctx = Get-M7ASwitchRenewalContext -CurrentUid ([string]$uidBefore)
+                if($ctx.VerdictCode -eq 'UNVERIFIED' -or $uidBefore -eq $TargetUid){
+                    Write-SwitchLog '离场续期跳过，缺少新交棒证据、已处理或同账号'
+                } else {
+                    . (Join-Path $PSScriptRoot 'Complete-Task.ps1')
+                    $status=Complete-StarRailTask -RootPath $root -Uid $uidBefore -TaskId $ctx.Task -Code $ctx.ExitCode -StartedUtc $ctx.Start -ExpectedToken $ctx.Token -ReportDigest $ctx.ReportDigest
+                    Write-SwitchLog "离场续期结果 $status"
                 }
             } catch {
                 Write-SwitchLog ('0a 续期异常（不阻断切号，如实记录）：' + $_.Exception.Message)
@@ -124,12 +132,16 @@ try {
     if ($DryRun) {
         # DryRun 上面已跳过阶段 0
     } elseif (-not $KeepGameRunning) {
+        Assert-CruiseAssistantStopped (Join-Path $root 'out/assistant-watch')
+        $helpers=Test-StarRailGameRunning -ProcessNames @('m7a','March7th Assistant','March7th Launcher','March7thAssistant','March7th Updater')
+        if($helpers.Running){throw '助手仍未退出，保留现场，禁止关游戏或切号'}
         $gameState = Test-StarRailGameRunning -ProcessNames @('StarRail')
         if ($gameState.Running) {
             Assert-StarRailPhaseAllows -Operation 'CloseGame'
             Write-SwitchLog "0b 关游戏（抓完就关，避免注册表回写竞争）：$($gameState.Processes -join '、') → Stop-Process"
             foreach ($gp in @(Get-Process -Name 'StarRail' -ErrorAction SilentlyContinue)) {
-                try { Stop-Process -Id $gp.Id -Force } catch { Write-SwitchLog ("0b Stop-Process 失败（$($gp.Id)）：" + $_.Exception.Message) }
+                Assert-CruiseProcess $gp
+                try { $gp.Kill($false) } catch { Write-SwitchLog ("0b Stop-Process 失败（$($gp.Id)）：" + $_.Exception.Message) }
             }
             $deadline = (Get-Date).AddSeconds(30)
             while ((Get-Date) -lt $deadline -and (Get-Process -Name 'StarRail' -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 500 }

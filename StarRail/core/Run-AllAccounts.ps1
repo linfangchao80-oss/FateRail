@@ -44,6 +44,7 @@
 [CmdletBinding()]
 param(
     [ValidatePattern("^[a-f0-9]{32}$")][string] $QueueId,
+    [ValidatePattern('^[0-9]+:[0-9]+$')][string] $HostStamp,
     [string[]] $Accounts,
     [string] $Unavailable = "",
     [string] $TaskId = 'main',
@@ -58,6 +59,7 @@ param(
     [string] $GameExe = '',
     [int] $GapMinutesMin = 0,
     [int] $GapMinutesMax = 0,
+    [string] $VerifySnapshot = '',
     [string] $StopFile = ''
 )
 
@@ -66,8 +68,13 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $root = Split-Path -Parent $PSScriptRoot
+$cruiseRoot = Split-Path -Parent $root
+. (Join-Path $cruiseRoot 'lib/LoginGuard.ps1')
+
 $gameLease = $null
 $previousPath = $env:PATH
+$oldOwnerDir = $env:CRUISE_OWNER_DIR
+$oldQueueWatch = $env:CRUISE_QUEUE_WATCH
 try {
 # Independent worker owns the lease even when its UI exits.
 if (!$DryRun) {
@@ -79,6 +86,7 @@ if (!$DryRun) {
     $env:PATH = "$PSHOME;$env:PATH"
 }
 function Test-QueueBlocked {
+    if ($QueueId -and $HostStamp -and !(Test-CruiseHost $HostStamp)) { return $true }
     if ($QueueId -and (Test-Path -LiteralPath (Join-Path $root "out/full-run-ui/$QueueId.stop"))) { return $true }
     if ($StopFile -and (Test-Path -LiteralPath $StopFile)) { return $true }
     return [bool]([Diagnostics.Process]::GetProcessesByName('YuanShen').Length -or
@@ -101,6 +109,13 @@ $runDir = Join-Path $root ('out\full-run\' + $runId)
 $null = New-Item -ItemType Directory -Path $runDir -Force
 if ($QueueId -and !$DryRun) { Set-Content -LiteralPath (Join-Path $runDir "queue.id") -Value $QueueId }
 $summary = [System.Collections.Generic.List[object]]::new()
+if($QueueId -cmatch '^[a-f0-9]{32}$' -and !$DryRun){
+    $env:CRUISE_OWNER_DIR=[IO.Directory]::CreateDirectory((Join-Path $root "out/full-run-ui/$QueueId.ownership")).FullName
+    $env:CRUISE_QUEUE_WATCH=$HostStamp
+} elseif(!$DryRun) {
+    $env:CRUISE_OWNER_DIR=[IO.Directory]::CreateDirectory((Join-Path $runDir 'ownership')).FullName
+    $env:CRUISE_QUEUE_WATCH=$null
+}
 
 function Write-Run([string] $Line) {
     $stamp = (Get-Date).ToString('HH:mm:ss')
@@ -108,8 +123,48 @@ function Write-Run([string] $Line) {
     Add-Content -LiteralPath (Join-Path $runDir 'run.log') -Value "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] $Line" -Encoding utf8NoBOM
 }
 
+function Read-SharedUtf8Text([string] $Path) {
+    $delays = @(25, 45, 70, 100, 120)
+    $attempt = 0
+    while ($true) {
+        $fs = $null
+        $reader = $null
+        try {
+            $fs = [System.IO.FileStream]::new(
+                $Path,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::Read,
+                ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+            )
+            $reader = [System.IO.StreamReader]::new($fs, [System.Text.UTF8Encoding]::new($false), $true)
+            return $reader.ReadToEnd()
+        }
+        catch {
+            $ex = $_.Exception.GetBaseException()
+            $retryable = (
+                ($ex -is [System.IO.IOException] -and $ex -isnot [System.IO.FileNotFoundException] -and $ex -isnot [System.IO.DirectoryNotFoundException]) -or
+                ($ex -is [System.UnauthorizedAccessException])
+            )
+            if (-not $retryable -or $attempt -ge $delays.Count) { throw }
+            Start-Sleep -Milliseconds $delays[$attempt]
+            $attempt++
+        }
+        finally {
+            if ($null -ne $reader) { $reader.Dispose() }
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
+}
+
+function Test-RailAccountEnabled($acct) {
+    if ($null -eq $acct) { return $false }
+    $prop = $acct.PSObject.Properties['enabled']
+    if ($null -eq $prop -or $null -eq $prop.Value) { return $true }
+    return [bool]$prop.Value
+}
+
 # ── 账号清单（只读 accounts.json）──────────────────────────────────────────
-$registry = Get-Content -LiteralPath (Join-Path $root 'accounts.json') -Raw -Encoding utf8 | ConvertFrom-Json
+$registry = Read-SharedUtf8Text (Join-Path $root 'accounts.json') | ConvertFrom-Json
 $all = @($registry.accounts)
 $ordered = $all
 if (-not [string]::IsNullOrWhiteSpace($Order)) {
@@ -121,10 +176,23 @@ if ($Accounts -and $Accounts.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace(
     $want = @($Accounts | ForEach-Object { $_.Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     $ordered = @($want | ForEach-Object { $w = $_; $m = @($all | Where-Object { $_.uid -eq $w }); if ($m.Count -eq 0) { throw "accounts.json 里没有 UID=$w" }; $m[0] })
 }
+$disabledSkipped = @($ordered | Where-Object { -not (Test-RailAccountEnabled $_) })
+$ordered = @($ordered | Where-Object { Test-RailAccountEnabled $_ })
 
 # ── 管理员检查 ─────────────────────────────────────────────────────────────
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 Write-Run "==== 全账号完整流程批跑开始 runId=$runId 管理员=$isAdmin 任务=$TaskId ===="
+foreach ($d in $disabledSkipped) {
+    Write-Run "[跳过] uid=$($d.uid) name=$($d.name)：账号已禁用"
+}
+if ($ordered.Count -eq 0 -and $disabledSkipped.Count -gt 0) {
+    Write-Run '所有目标账号均已禁用，本轮无需执行。'
+    if (-not $DryRun) {
+        ConvertTo-Json -InputObject @() -Depth 4 | Set-Content -LiteralPath (Join-Path $runDir 'summary.json') -Encoding utf8NoBOM
+    }
+    Write-Run "==== 批跑结束 runId=$runId（日志目录 $runDir）===="
+    exit 0
+}
 Write-Run ("执行顺序：" + (($ordered | ForEach-Object { "$($_.name)($($_.uid))" }) -join ' → '))
 if ($DryRun) {
     Write-Run 'DryRun：只打印计划，不执行任何一步。'
@@ -172,12 +240,13 @@ function Add-AccountFailure([string]$Step,[int]$Code,[string]$Reason,[bool]$CanS
     }
     $action = if ($CanSkip) { '跳过' } else { '停止' }
     Write-Run "[$action] 第 $index 个账号 $Step 失败（exit=$Code）$Reason"
-    $summary.Add([pscustomobject]@{CredentialStatus=$credStatus;Index=$index;Uid=$uid;Name=$name;Instance=$inst;Step=$Step;Exit=$Code;Result="失败（$action）$Reason"})
+    $summary.Add([pscustomobject]@{EnterAt=$enteredAt;CredentialStatus=$credStatus;Index=$index;Uid=$uid;Name=$name;Instance=$inst;Step=$Step;Exit=$Code;Result="失败（$action）$Reason"})
     if (!$CanSkip) { $script:halted = $true }
 }
 $seenUids = @{}
 $index = 0
 $executedCount = 0
+$skippedMidRun = 0
 foreach ($acct in $ordered) {
     $index++
     if (Test-QueueBlocked) {
@@ -214,15 +283,29 @@ foreach ($acct in $ordered) {
             if ($halted) { break }
         }
     }
+    $enteredAt = $null
     $credStatus = 'NOT_ATTEMPTED'
     $uid = [string]$acct.uid
     $name = [string]$acct.name
     $snap = [string]$acct.snapshot
     # 同一批次重复指定账号时，必须使用上次收尾后清单里的快照。
     if ($seenUids.ContainsKey($uid)) {
-        $latestList = Get-Content -LiteralPath (Join-Path $root 'accounts.json') -Raw -Encoding utf8 | ConvertFrom-Json
+        $latestList = Read-SharedUtf8Text (Join-Path $root 'accounts.json') | ConvertFrom-Json
         $current = @($latestList.accounts | Where-Object { $_.uid -eq $uid })
+        if ($current.Count -eq 1 -and -not (Test-RailAccountEnabled $current[0])) {
+            Write-Run "[跳过] uid=$uid name=$name：账号已禁用"
+            $skippedMidRun++
+            continue
+        }
         $snap = if ($current.Count -eq 1) { [string]$current[0].snapshot } else { '' }
+    }
+    if (!$DryRun) {
+        if ($VerifySnapshot -and (!$QueueId -or $ordered.Count -ne 1 -or ($VerifySnapshot -cne 'original' -and $snap -cne $VerifySnapshot))) {throw '验证批次或凭证已变化'}
+        Assert-CruiseReady $cruiseRoot "R:$uid" $VerifySnapshot
+        if(!$VerifySnapshot){
+            $replayed=Complete-CruiseIndex (Join-Path $root 'out/srcreds') $uid
+            if($replayed){$snap=$replayed.NewSnapshot}
+        }
     }
     $seenUids[$uid] = $true
     $inst = if ($acct.PSObject.Properties['m7a'] -and $acct.m7a) { [string]$acct.m7a.displayName } else { '（未绑定实例）' }
@@ -251,6 +334,7 @@ foreach ($acct in $ordered) {
     $lastSuccess = $null
     $swArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'core\Switch-Account.ps1'),
         '-Snapshot', $snapPath, '-TargetUid', $uid)
+    if ($VerifySnapshot) { $swArgs+=@('-VerifySnapshot',$VerifySnapshot) }
     if ($skipRenew) { $swArgs += '-NoRenewCred' }
     $skipRenew = $true
     # 重定向到文件 + 轮询回显（绝不以管道接子进程输出：孙进程继承管道写端会永久卡死）
@@ -262,7 +346,7 @@ foreach ($acct in $ordered) {
         Write-Run ("第 {0} 个账号 {1}（UID={2}）{3}" -f $index, $name, $uid, $swRun.TimeoutMessage)
         $halted = $true
         Write-Run '[停止] 步骤超时，等待人工检查'
-        $summary.Add([pscustomobject]@{CredentialStatus=$credStatus; Index = $index; Uid = $uid; Name = $name; Instance = $inst; Step = '切号'; Exit = -1; Result = '失败（已停止）' })
+        $summary.Add([pscustomobject]@{EnterAt=$enteredAt;CredentialStatus=$credStatus; Index = $index; Uid = $uid; Name = $name; Instance = $inst; Step = '切号'; Exit = -1; Result = '失败（已停止）' })
         break
     }
     $swExit = $swRun.ExitCode
@@ -279,22 +363,33 @@ foreach ($acct in $ordered) {
     Write-Run "② 进游戏开始 → $egOut"
     $egArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'core\Enter-Game.ps1'),
         '-TargetUid', $uid, '-NoSelfElevate')
+    $script:loginExpired=$false
+    if ($VerifySnapshot) { $egArgs+=@('-VerifySnapshot',$VerifySnapshot) }
     if (-not [string]::IsNullOrWhiteSpace($GameExe)) {
         $egArgs += @('-GameExe', $GameExe.Trim())
     }
     if (Test-QueueBlocked) { Write-Run "[停止] 用户取消或原神已启动，停止后续步骤"; break }
     $entryUtc = [datetime]::UtcNow
     $egRun = Invoke-StepProcess -FilePath 'pwsh' -ArgumentList $egArgs -OutFile $egOut -ErrFile $egErr `
-        -EchoPrefix '  [进游戏] ' -OnLine { param($line) Write-Run $line } -StepLabel '进游戏' `
+        -EchoPrefix '  [进游戏] ' -OnLine { param($line)
+        if(!$script:loginExpired -and ((Test-CruiseExpiry $line) -or
+           (Get-CruiseEntryReason ($line -creplace '^\s*\[进游戏\]\s*','')))){
+            $script:loginExpired=$true
+            if(!$DryRun){ Write-CruiseExpiry $cruiseRoot $uid }
+        }
+        Write-Run $line
+    } -StepLabel '进游戏' `
         -TimeoutMinutes $EnterGameStepTimeoutMinutes
     if ($egRun.TimedOut) {
         Write-Run ("第 {0} 个账号 {1}（UID={2}）{3}" -f $index, $name, $uid, $egRun.TimeoutMessage)
         $halted = $true
         Write-Run '[停止] 步骤超时，等待人工检查'
-        $summary.Add([pscustomobject]@{CredentialStatus=$credStatus; Index = $index; Uid = $uid; Name = $name; Instance = $inst; Step = '进游戏'; Exit = -1; Result = '失败（已停止）' })
+        $summary.Add([pscustomobject]@{EnterAt=$enteredAt;CredentialStatus=$credStatus; Index = $index; Uid = $uid; Name = $name; Instance = $inst; Step = '进游戏'; Exit = -1; Result = '失败（已停止）' })
         break
     }
     $egExit = $egRun.ExitCode
+    if ($script:loginExpired) { $credStatus='LOGIN_EXPIRED'; if (!$egExit){$egExit=7} }
+    if($egExit -eq 0){$enteredAt=[datetimeoffset]::Now.ToString('o')}
     Write-Run "② 进游戏结束 exit=$egExit"
     if ($egExit -ne 0) {
         $reason = if ($egExit -eq 7) { '需要重新登录' } else { '未能进入游戏' }
@@ -309,39 +404,73 @@ foreach ($acct in $ordered) {
     Write-Run "③ 交棒开始（任务=$TaskId）→ $hoOut"
     $hoArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'core\Handoff.ps1'),
         '-TaskId', $TaskId, '-TargetUid', $uid, '-TimeoutMinutes', "$TimeoutMinutes", '-AllowRealM7ATask')
+    if($NoFinalRenewal -and $index -eq $ordered.Count){$hoArgs+='-NoCredRenewal'}
+    if ($VerifySnapshot) { $hoArgs+=@('-VerifySnapshot',$VerifySnapshot) }
     if (Test-QueueBlocked) { Write-Run "[停止] 用户取消或原神已启动，停止后续步骤"; break }
     $startedUtc = [datetime]::UtcNow
+    $script:loginExpired = $false
+    $script:explicitExpiry = $false
+    $script:idleStopped=$false
     $hoRun = Invoke-StepProcess -FilePath 'pwsh' -ArgumentList $hoArgs -OutFile $hoOut -ErrFile $hoErr `
-        -EchoPrefix '  [交棒] ' -OnLine { param($line) Write-Run $line } -StepLabel '交棒' `
+        -EchoPrefix '  [交棒] ' -OnLine {
+            param($line)
+            if (!$script:loginExpired -and (Test-CruiseExpiry $line)) {
+                $script:loginExpired = $true
+                if(!$DryRun){Write-CruiseExpiry $cruiseRoot $uid}
+            }
+            if($line -cmatch '^\s*\[交棒\]\s*\[静默停止\]'){ $script:idleStopped=$true }
+            if ($line -cmatch '^\s*\[交棒\]\s*reason\s*[:：]\s*account_login_expired\s*$') {
+                $script:explicitExpiry = $true
+            }
+            Write-Run $line
+        } -StepLabel '交棒' `
         -TimeoutMinutes $hoWatchdogMin
     if ($hoRun.TimedOut) {
         Write-Run ("第 {0} 个账号 {1}（UID={2}）{3}" -f $index, $name, $uid, $hoRun.TimeoutMessage)
         $halted = $true
         Write-Run '[停止] 步骤超时，等待人工检查'
-        $summary.Add([pscustomobject]@{CredentialStatus=$credStatus; Index = $index; Uid = $uid; Name = $name; Instance = $inst; Step = '交棒'; Exit = -1; Result = '失败（已停止）' })
+        $summary.Add([pscustomobject]@{EnterAt=$enteredAt;CredentialStatus=$credStatus; Index = $index; Uid = $uid; Name = $name; Instance = $inst; Step = '交棒'; Exit = -1; Result = '失败（已停止）' })
         break
     }
     $hoExit = $hoRun.ExitCode
+    if($script:idleStopped){
+        if($script:loginExpired){$credStatus='LOGIN_EXPIRED'}
+        Add-AccountFailure '交棒' 6 '静默超时，请人工检查' $false
+        break
+    }
+    if ($script:loginExpired -and $hoExit -eq 0) { $hoExit = 1 }
     $verdict = ''
     $verdictText = ''
     try {
         $last = Get-Content -LiteralPath (Join-Path $root 'out\handoff-last-result.json') -Raw -Encoding utf8 | ConvertFrom-Json
-        if ([string]$last.TargetUid -eq $uid) { $verdict = [string]$last.VerdictCode; $verdictText = [string]$last.Verdict }
+        if ([string]$last.TargetUid -eq $uid -and $last.TaskId -eq $TaskId -and
+            [IO.File]::GetLastWriteTimeUtc((Join-Path $root 'out\handoff-last-result.json')) -ge $startedUtc) { $verdict = [string]$last.VerdictCode; $verdictText = [string]$last.Verdict }
     } catch { }
-    Write-Run "③ 交棒结束 exit=$hoExit 结论=$verdict（$verdictText）"
 
-    if ($NoFinalRenewal -and $index -eq $ordered.Count) {
+    if ($script:loginExpired) {
+        $credStatus = 'LOGIN_EXPIRED'
+    } elseif ($VerifySnapshot -and !(Test-QueueBlocked)) {
+        $credStatus=Complete-StarRailTask -RootPath $root -Uid $uid -TaskId $TaskId -Code $hoExit -StartedUtc $startedUtc -EntryUtc $entryUtc -VerifyOnly
+        if($credStatus -ne 'VERIFIED' -and $hoExit -in @(0,1)){
+            $hoExit=15
+            $verdict='VERIFICATION_INCOMPLETE'
+            $verdictText='身份核验未通过，保留暂停'
+        }
+    } elseif ($NoFinalRenewal -and $index -eq $ordered.Count) {
         $credStatus = 'DISABLED'
     } elseif (!(Test-QueueBlocked)) {
         $credStatus = Complete-StarRailTask -RootPath $root -Uid $uid -TaskId $TaskId -Code $hoExit -StartedUtc $startedUtc -EntryUtc $entryUtc
     }
+    Write-Run "③ 交棒结束 exit=$hoExit 结论=$verdict（$verdictText）"
     Write-Run "[收尾续期] UID=$uid 任务=$verdict 凭证=$credStatus"
     if ($hoExit -ne 0) {
-        Add-AccountFailure '交棒' $hoExit $verdict ($hoExit -in @(1,2,5,12,16))
+        # 只放行本次明确的登录过期，UID 不符、切号与注册表异常仍中止。清理保护见 Add-AccountFailure。
+        $expiredGuard = $hoExit -eq 10 -and $script:explicitExpiry -and $verdict -eq 'ACCOUNT_GUARD_TRIPPED'
+        Add-AccountFailure '交棒' $hoExit $verdict ($expiredGuard -or $hoExit -in @(1,2,5,12,16))
         if ($halted) { break }
         continue
     }
-    $summary.Add([pscustomobject]@{CredentialStatus=$credStatus; Index=$index; Uid=$uid; Name=$name; Instance=$inst; Step='交棒'; Exit=0; Result="$verdict — $verdictText" })
+    $summary.Add([pscustomobject]@{EnterAt=$enteredAt;CredentialStatus=$credStatus; Index=$index; Uid=$uid; Name=$name; Instance=$inst; Step='交棒'; Exit=0; Result="$verdict — $verdictText" })
     $lastSuccess = $acct
 }
 
@@ -351,7 +480,7 @@ Write-Run ''
 Write-Run '==== 批跑汇总 ===='
 foreach ($s in $summary) { Write-Run ("{0}. {1}（{2}）实例={3} 步骤={4} exit={5} 结果={6} 凭证={7}" -f $s.Index, $s.Name, $s.Uid, $s.Instance, $s.Step, $s.Exit, $s.Result, $s.CredentialStatus) }
 
-$complete = (!$halted -and $ordered.Count -gt 0 -and $summary.Count -eq $ordered.Count -and !(Test-QueueBlocked))
+$complete = (!$halted -and $ordered.Count -gt 0 -and $summary.Count -eq ($ordered.Count - $skippedMidRun) -and !(Test-QueueBlocked))
 $failedCount = @($summary | Where-Object { $_.Exit -ne 0 }).Count
 if (!$complete) { Write-Run '[停止] 批跑未完整结束，请检查日志。' }
 
@@ -401,4 +530,6 @@ exit 0
 } finally {
     if ($null -ne $gameLease) { $gameLease.Dispose() }
     $env:PATH = $previousPath
+    $env:CRUISE_OWNER_DIR = $oldOwnerDir
+    $env:CRUISE_QUEUE_WATCH = $oldQueueWatch
 }

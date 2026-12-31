@@ -31,6 +31,7 @@ param(
     [int] $MaxClicks = 20,
     [int] $ConfirmSamples = 2,
     [string] $GameExe = '',
+    [string] $VerifySnapshot = '',
     [switch] $NoSelfElevate,
     # 自提权重启内部参数（外部不要传）
     [string] $SelfOutLog,
@@ -41,6 +42,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
+$cruiseRoot=Split-Path -Parent $root
+. (Join-Path $cruiseRoot 'lib/LoginGuard.ps1')
+Assert-CruiseReady $cruiseRoot "R:$TargetUid" $VerifySnapshot
 
 function Resolve-StarRailGameExe {
     param(
@@ -187,6 +191,11 @@ try {
     Write-EnterLog "③ 启动游戏：$GameExe"
     if ([Diagnostics.Process]::GetProcessesByName("YuanShen").Length -or [Diagnostics.Process]::GetProcessesByName("GenshinImpact").Length -or [Diagnostics.Process]::GetProcessesByName("BetterGI").Length) { throw "原神或 BetterGI 正在运行，星铁启动已取消" }
     $gameProc = Start-Process -FilePath $GameExe -WorkingDirectory (Split-Path -Parent $GameExe) -PassThru
+    $ownerDir=$env:CRUISE_OWNER_DIR
+    if(!$ownerDir){$ownerDir=[IO.Directory]::CreateDirectory((Join-Path $root 'out/single-ownership')).FullName}
+    if($gameProc.Path -eq [IO.Path]::GetFullPath($GameExe)){
+        [IO.File]::WriteAllLines((Join-Path $ownerDir "$($gameProc.Id).owner"),[string[]]@($gameProc.Id,$gameProc.StartTime.ToUniversalTime().Ticks,$gameProc.Path))
+    }
     $gamePid = $gameProc.Id
     $gameStartTime = $gameProc.StartTime
     Write-EnterLog "③ 游戏进程已拉起：PID=$gamePid StartTime=$($gameStartTime.ToString('yyyy-MM-dd HH:mm:ss'))"
@@ -203,7 +212,7 @@ try {
     Write-EnterLog "③ 游戏窗口出现：client=$($w.ClientWidth)x$($w.ClientHeight) fg=$($w.IsForeground)"
 
     # ④ 自动点掉登录页/公告/「点击进入」+ InWorld 判定（三个条件全部满足才算）
-    $auto = Start-StarRailAutoEnter -TargetUid $TargetUid `
+    $auto = Start-StarRailAutoEnter -OwnerId $gamePid -OwnerTicks $gameStartTime.ToUniversalTime().Ticks -TargetUid $TargetUid `
         -TimeoutSeconds $TimeoutSeconds -IntervalSeconds $IntervalSeconds `
         -MaxClicks $MaxClicks -ConfirmSamples $ConfirmSamples `
         -EvidenceDir $evidenceDir
@@ -297,6 +306,7 @@ try {
         ActualUid        = $uidNow
         FailReason       = ''
         GamePid          = $gamePid
+        GameStartTicks   = $gameStartTime.ToUniversalTime().Ticks
         GameStartTime    = $gameStartTime.ToString('yyyy-MM-dd HH:mm:ss')
         ClientWidth      = $geo.ClientWidth
         ClientHeight     = $geo.ClientHeight
@@ -312,6 +322,12 @@ try {
 }
 catch {
     $msg = $_.Exception.Message
+    $entryReason=Get-CruiseEntryReason $msg
+    if($entryReason){
+        if(!$env:CRUISE_OWNER_DIR){ Write-CruiseExpiry $cruiseRoot $TargetUid }
+        Write-Host "reason : $entryReason"
+        $exitCode=7
+    }
     Write-EnterLog ('[失败] ' + $msg + "  (exit=$exitCode)")
     if ($exitCode -eq 0) { $exitCode = 1 }
     # 失败也如实落盘取证：判定轨迹 + 每轮截图在 EvidenceDir（若有）
@@ -334,6 +350,7 @@ catch {
         UidMatch         = $false
         TargetUid        = $TargetUid
         ActualUid        = ''
+        Reason           = $entryReason
         FailReason       = $msg
         GamePid          = $gamePid
         GameStartTime    = if ($gameStartTime) { $gameStartTime.ToString('yyyy-MM-dd HH:mm:ss') } else { '' }

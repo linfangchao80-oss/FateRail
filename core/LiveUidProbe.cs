@@ -23,7 +23,7 @@ internal static class LiveUidProbe
         DateTime UidInfoMtimeUtc,
         bool UidInfoExistedBefore,
         IReadOnlyDictionary<string, string> UsdFingerprints,
-        string UidInfoPath);
+        string UidInfoPath, bool UsdReadable = true);
 
     internal enum Verdict
     {
@@ -68,8 +68,8 @@ internal static class LiveUidProbe
             mtime = DateTime.MinValue;
         }
 
-        var usdMap = ReadAllUsdFingerprints();
-        return new Baseline(DateTime.UtcNow, mtime, existed, usdMap, path);
+        var usdMap = ReadAllUsdFingerprints(out var readable);
+        return new Baseline(DateTime.UtcNow, mtime, existed, usdMap, path, readable);
     }
 
     /// <summary>
@@ -101,8 +101,10 @@ internal static class LiveUidProbe
     /// <summary>
     /// 只读枚举 HKCU\Software\miHoYo\原神 下所有 USD_&lt;uid&gt;_* 项的 SHA256 指纹（按值名索引）。
     /// </summary>
-    internal static Dictionary<string, string> ReadAllUsdFingerprints()
+    internal static Dictionary<string, string> ReadAllUsdFingerprints() => ReadAllUsdFingerprints(out _);
+    private static Dictionary<string, string> ReadAllUsdFingerprints(out bool readable)
     {
+        readable = true;
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
@@ -120,7 +122,7 @@ internal static class LiveUidProbe
         }
         catch
         {
-            // 只读探针异常不抛出，交由其他信号兜底。
+            readable = false;
         }
         return map;
     }
@@ -279,9 +281,10 @@ internal static class LiveUidProbe
     internal static Evaluation ProbeOnce(Baseline baseline, string targetUid, string? registryLiveUidOverride = null)
     {
         var freshUidInfo = TryReadFreshUidInfo(baseline);
-        var usdAfter = ReadAllUsdFingerprints();
+        var usdAfter = ReadAllUsdFingerprints(out var readable);
         var (targetUsdChanged, otherChangedUsdUid) = InspectUsdChanges(baseline.UsdFingerprints, usdAfter, targetUid);
         var regUid = registryLiveUidOverride ?? TryReadRegistryLiveUid();
-        return Evaluate(targetUid, freshUidInfo, targetUsdChanged, otherChangedUsdUid, regUid);
+        return Evaluate(targetUid, freshUidInfo, readable && baseline.UsdReadable && targetUsdChanged,
+            baseline.UsdReadable ? otherChangedUsdUid : null, regUid);
     }
 }

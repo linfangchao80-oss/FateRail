@@ -62,7 +62,13 @@
             </VisualStateGroup>
         </VisualStateManager.VisualStateGroups>
 
-        <StackPanel Padding="24,16,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
+        <!-- 贴左自适应铺展：宽屏下最高 1200px 且紧贴左侧导航栏，彻底告别左侧大空位 -->
+        <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch">
 
             <!-- ====================== QQ 机器人连接 ====================== -->
             <Border Style="{StaticResource CardStyle}">
@@ -115,7 +121,7 @@
                         <StackPanel x:Name="QqAppIdPanel" Grid.Row="0" Grid.Column="0" Spacing="6" Margin="0,0,0,12">
                             <TextBlock Text="AppId" Style="{StaticResource CaptionStyle}" FontWeight="SemiBold" />
                             <TextBox x:Name="QqAppIdBox" MinHeight="32" CornerRadius="4"
-                                     PlaceholderText="开放平台机器人 AppID，例如 102000001"
+                                     PlaceholderText="开放平台机器人 AppID，例如 1906591854"
                                      TextChanged="QqField_TextChanged" />
                             <TextBlock Text="q.qq.com → 应用管理，创建机器人后获得" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
                         </StackPanel>
@@ -145,7 +151,7 @@
                             <TextBox x:Name="QqGroupOpenIdBox" MinHeight="32" CornerRadius="4"
                                      PlaceholderText="群 openid（32 位十六进制）"
                                      TextChanged="QqField_TextChanged" />
-                            <TextBlock Text="不是 QQ 群号！形如 ABCD***123（见下方必读帮助）" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
+                            <TextBlock Text="不是 QQ 群号！形如 7F71***561（见下方必读帮助）" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" />
                         </StackPanel>
 
                         <!-- 宽态第 2 行右 / 窄态第 4 行：接口域名 -->
@@ -198,7 +204,7 @@
                               HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                         <StackPanel Spacing="8" Margin="2,6,0,2">
                             <TextBlock Style="{StaticResource CardBodyStyle}"
-                                       Text="1. 群 OpenId ≠ QQ 群号。填群号会报「11255 / 40011028 请求的资源不存在」。OpenId 是平台内部 ID（形如 ABCD***123 的 32 位十六进制）。" />
+                                       Text="1. 群 OpenId ≠ QQ 群号。填群号会报「11255 / 40011028 请求的资源不存在」。OpenId 是平台内部 ID（形如 7F71***561 的 32 位十六进制）。" />
                             <TextBlock Style="{StaticResource CardBodyStyle}"
                                        Text="2. OpenId 与 AppID 绑定：同一个群，不同机器人拿到的 openid 不同，不能混用。" />
                             <TextBlock Style="{StaticResource CardBodyStyle}"
@@ -373,6 +379,7 @@
                 </StackPanel>
             </Border>
 
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

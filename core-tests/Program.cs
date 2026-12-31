@@ -214,6 +214,7 @@ public static class Program
             RunBgiTakeoverCleanupTests();
             RunGenshinLaunchArgsTests(tmpRoot);
             RunQqNotifyCategoryTests(tmpRoot);
+            RunV339CoreTests(tmpRoot);
         }
         finally
         {
@@ -269,10 +270,13 @@ public static class Program
             Check("2b-3 原因=每日奖励未领取（BGI 日志：未领取，请手动检查）",
                 reason == "每日奖励未领取（BGI 日志：未领取，请手动检查）", $"实际 {reason}");
 
-            // NotClaimed 优先于 Completed（同一增量里两种行都出现）
-            var mixed = Lines(Log20261202NotClaimedOnly).Concat(Lines(Log20261206Claimed)).ToList();
-            var r2 = DailyRewardDetector.ScanLines(rootEnabled, "一条龙A", mixed);
-            Check("2b-4 优先级 NotClaimed>Completed", r2.State == DailyRewardState.NotClaimed, $"实际 {r2.State}");
+            // 按日志先后顺序以最终有效结果为准：先未领取后已领取 → Completed；先已领取后未领取 → NotClaimed
+            var recovered = Lines(Log20261202NotClaimedOnly).Concat(Lines(Log20261206Claimed)).ToList();
+            var r2 = DailyRewardDetector.ScanLines(rootEnabled, "一条龙A", recovered);
+            Check("2b-4a 顺序恢复 NotClaimed→Completed", r2.State == DailyRewardState.Completed, $"实际 {r2.State}");
+            var regressed = Lines(Log20261206Claimed).Concat(Lines(Log20261202NotClaimedOnly)).ToList();
+            var r3 = DailyRewardDetector.ScanLines(rootEnabled, "一条龙A", regressed);
+            Check("2b-4b 顺序覆盖 Completed→NotClaimed", r3.State == DailyRewardState.NotClaimed, $"实际 {r3.State}");
         }
 
         // 用例 3：整段无相关行 + 一条龙未启用「领取每日奖励」→ Skipped → failed
@@ -798,7 +802,7 @@ public static class Program
         Console.WriteLine("── SnapshotNameRules（快照名合法性/默认名/跨账号唯一性）──");
 
         // N1：合法 ASCII（旧默认格式、默认内部名、分隔符混合）
-        Check("N1a 合法：A_100000001（旧默认格式）", SnapshotNameRules.IsValid("A_100000001"));
+        Check("N1a 合法：A_103654271（旧默认格式）", SnapshotNameRules.IsValid("A_103654271"));
         Check("N1b 合法：account_100000001（默认内部名）", SnapshotNameRules.IsValid("account_100000001"));
         Check("N1c 合法：点/短横线/下划线混合 a.b-c_d", SnapshotNameRules.IsValid("a.b-c_d"));
         Check("N1d 合法：单字符与全数字", SnapshotNameRules.IsValid("x") && SnapshotNameRules.IsValid("12345"));
@@ -814,15 +818,15 @@ public static class Program
             !SnapshotNameRules.IsValid("Ａ_1") && !SnapshotNameRules.IsValid("１２３"));
 
         // N3：默认名（留空时）——合法旧名保持；中文代号走稳定 ASCII，不随机/不转拼音
-        Check("N3a 旧默认保持：A+100000001 → A_100000001",
-            SnapshotNameRules.DefaultFor("A", "100000001") == "A_100000001");
-        Check("N3b 合法旧默认含分隔符保持：A.B-C+100000001 → A.B-C_100000001",
-            SnapshotNameRules.DefaultFor("A.B-C", "100000001") == "A.B-C_100000001");
+        Check("N3a 旧默认保持：A+103654271 → A_103654271",
+            SnapshotNameRules.DefaultFor("A", "103654271") == "A_103654271");
+        Check("N3b 合法旧默认含分隔符保持：A.B-C+103654271 → A.B-C_103654271",
+            SnapshotNameRules.DefaultFor("A.B-C", "103654271") == "A.B-C_103654271");
         Check("N3c 中文代号默认 ASCII：小明+100000001 → account_100000001",
             SnapshotNameRules.DefaultFor("小明", "100000001") == "account_100000001");
         Check("N3d 默认名始终合法（中文代号/分隔符代号）",
             SnapshotNameRules.IsValid(SnapshotNameRules.DefaultFor("小明", "100000001")) &&
-            SnapshotNameRules.IsValid(SnapshotNameRules.DefaultFor("A.B-C", "100000001")));
+            SnapshotNameRules.IsValid(SnapshotNameRules.DefaultFor("A.B-C", "103654271")));
 
         // N4：跨账号唯一性（Windows 文件名口径 OrdinalIgnoreCase；自更新不误判）
         var accounts = new List<AccountConfig>
@@ -913,15 +917,21 @@ public static class Program
         var definition = StartupService.Definition(exe, sid);
         Check("S-启动1 登录当前用户后只打开助手", StartupService.Matches(definition, exe, sid));
         Check("S-启动2 不接管其他安装目录", !StartupService.Matches(definition, exe + ".old", sid));
-        bool before = StartupService.State();
-        Check("S-启动4 只读查询不创建启动项", before == StartupService.State());
+        static (bool? Enabled, bool Mismatched) ReadStartupStateSafe()
+        {
+            try { return (StartupService.State(), false); }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("同名启动项与当前安装不匹配", StringComparison.Ordinal))
+            { return (null, true); }
+        }
+        var before = ReadStartupStateSafe();
+        Check("S-启动4 只读查询不创建启动项（已装其他目录时正确触发防接管保护）", before == ReadStartupStateSafe());
         dynamic d = definition;
         dynamic scheduler = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service", true)!)!;
         scheduler.Connect();
         const int ValidateOnly = 1;
         scheduler.GetFolder(@"\").RegisterTaskDefinition("GenshinMulti-Check-" + Guid.NewGuid().ToString("N"),
             definition, ValidateOnly, sid, null, 3, null);
-        Check("S-启动5 Windows 校验任务定义通过，未注册任务", before == StartupService.State());
+        Check("S-启动5 Windows 校验任务定义通过，未注册任务", before == ReadStartupStateSafe());
         Check("S-启动6 登录动作仅携带托盘参数",
             (string)d.Actions.Item(1).Arguments == "--startup-tray" && StartupService.StartsInTray(["--startup-tray"]));
         Check("S-启动7 手动启动与定时日常不走托盘入口",
@@ -1310,6 +1320,81 @@ public static class Program
         var testRes = QqNotifyService.TestConnectionAsync(testCfg).GetAwaiter().GetResult();
         Check("TestConnectionAsync 不受总开关和分类开关拦截（进入正常本地校验）",
             !testRes.Ok && testRes.Message.Contains("像是 QQ 群号"));
+    }
+
+    private static void RunV339CoreTests(string tmpRoot)
+    {
+        Console.WriteLine("── V3.3.9 Core (StarRailPath / ResolveRailAccounts / GenshinPickStore / Disabled / EditRail) ──");
+        var root = Directory.CreateDirectory(Path.Combine(tmpRoot, "v339")).FullName;
+
+        // 1) StarRailPath
+        var gameDir = Directory.CreateDirectory(Path.Combine(root, "Star Rail Game")).FullName;
+        var srExe = Path.Combine(gameDir, "StarRail.exe");
+        Check("StarRailPath 空串允许", StarRailPath.Error("", allowEmpty: true) == null);
+        Check("StarRailPath 空串拒绝", StarRailPath.Error("", allowEmpty: false) != null);
+        Check("StarRailPath 相对路径拒绝", StarRailPath.Error("StarRail.exe", allowEmpty: false) != null);
+        Check("StarRailPath 错误文件名拒绝", StarRailPath.Error(Path.Combine(gameDir, "other.exe"), allowEmpty: false) != null);
+        Check("StarRailPath 文件不存在拒绝", StarRailPath.Error(srExe, allowEmpty: false) != null);
+        Check("StarRailPath 目录自动补全", StarRailPath.NormalizeInput($" \"{gameDir}\" ") == Path.GetFullPath(srExe));
+        File.WriteAllText(srExe, "dummy");
+        Check("StarRailPath 存在文件通过", StarRailPath.Require(gameDir, allowEmpty: false) == Path.GetFullPath(srExe));
+
+        var saved1 = StarRailPath.Save(root, $"\"{gameDir}\"");
+        Check("StarRailPath.Save 写入规范化路径", saved1.StarRailExe == Path.GetFullPath(srExe));
+        var rev1 = ConfigRevision.ComputeSettings(AppSettingsService.LoadStrict(root));
+        var saved2 = StarRailPath.Save(root, "", rev1);
+        Check("StarRailPath.Save 允许清空并支持 expectedRevision", saved2.StarRailExe == "");
+        bool conflict = false;
+        try { StarRailPath.Save(root, gameDir, rev1); } catch (ConfigConflictException) { conflict = true; }
+        Check("StarRailPath.Save 过期 revision 抛 ConfigConflictException", conflict && AppSettingsService.LoadStrict(root).StarRailExe == "");
+
+        // 2) ScheduleSettings.ResolveRailAccounts
+        var sched = new ScheduleSettings { RailUids = new[] { " 101 ", "102", "101", "999", "", "103" } };
+        var map = new Dictionary<string, bool>(StringComparer.Ordinal) { ["101"] = true, ["102"] = false, ["103"] = true };
+        var resolved = sched.ResolveRailAccounts(map);
+        Check("ResolveRailAccounts 分类正确且去重",
+            resolved.SelectedUids.SequenceEqual(new[] { "101", "103" })
+            && resolved.DisabledUids.SequenceEqual(new[] { "102" })
+            && resolved.MissingUids.SequenceEqual(new[] { "999" }));
+
+        // 3) GenshinPickStore
+        var pickRoot = Directory.CreateDirectory(Path.Combine(root, "picks")).FullName;
+        var accounts = new List<AccountConfig>
+        {
+            new() { Id = "a", Enabled = true },
+            new() { Id = "b", Enabled = false },
+            new() { Id = "c", Enabled = true },
+        };
+        Check("GenshinPickStore 缺失返回 null", GenshinPickStore.TryLoad(pickRoot) == null);
+        Check("GenshinPickStore null 默认全部启用", GenshinPickStore.ResolveEffectivePicks(null, accounts).SetEquals(new[] { "a", "c" }));
+        GenshinPickStore.SaveAtomic(pickRoot, new[] { "a", "b", "ghost", "a" });
+        var loaded = GenshinPickStore.TryLoad(pickRoot);
+        Check("GenshinPickStore 原子保存并去重无 BOM",
+            loaded != null && loaded.SetEquals(new[] { "a", "b", "ghost" })
+            && !File.ReadAllBytes(GenshinPickStore.GetPath(pickRoot)).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF })
+            && Directory.GetFiles(Path.GetDirectoryName(GenshinPickStore.GetPath(pickRoot))!, "*.tmp").Length == 0);
+        Check("GenshinPickStore 裁剪禁用与缺失账号", GenshinPickStore.ResolveEffectivePicks(loaded, accounts).SetEquals(new[] { "a" }));
+        GenshinPickStore.MigrateRenamedId(pickRoot, "a", "a-new");
+        Check("GenshinPickStore 改名迁移", GenshinPickStore.TryLoad(pickRoot)!.SetEquals(new[] { "a-new", "b", "ghost" }));
+        File.WriteAllText(GenshinPickStore.GetPath(pickRoot), "{bad json");
+        var warned = false;
+        var broken = GenshinPickStore.TryLoad(pickRoot, _ => warned = true);
+        Check("GenshinPickStore 损坏记录告警并返回空集", warned && broken != null && broken.Count == 0);
+
+        // 4) AccountEditor.EditRail preserves enabled:false
+        var srDir = Directory.CreateDirectory(Path.Combine(root, "sr-edit")).FullName;
+        var srAccountsPath = Path.Combine(srDir, "accounts.json");
+        File.WriteAllText(srAccountsPath,
+            """{"schema":2,"accounts":[{"uid":"111","name":"旧名","server":"cn","snapshot":"a.lkcred","capturedAtUtc":"2026-12-28T00:00:00.000Z","note":"旧注","enabled":false,"m7a":{"exe":"C:\\m7a\\m7a.exe","installDir":"C:\\m7a","dataDir":"","displayName":"M1"}}]}""",
+            new UTF8Encoding(false));
+        AccountEditor.EditRail(srDir, "111", "旧名", "旧注", "新名", "新注");
+        using var editedDoc = JsonDocument.Parse(File.ReadAllText(srAccountsPath, Encoding.UTF8));
+        var row0 = editedDoc.RootElement.GetProperty("accounts")[0];
+        Check("AccountEditor.EditRail 保留 enabled=false 与 m7a",
+            row0.GetProperty("name").GetString() == "新名"
+            && row0.GetProperty("note").GetString() == "新注"
+            && !row0.GetProperty("enabled").GetBoolean()
+            && row0.GetProperty("m7a").GetProperty("displayName").GetString() == "M1");
     }
 
     private static void Check(string name, bool ok, string? detail = null)

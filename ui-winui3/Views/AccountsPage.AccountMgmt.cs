@@ -46,12 +46,18 @@ public sealed partial class AccountsPage
             var dlg = new AccountEditDialog(null, isNew: true, global?.Root ?? "",
                 _config.Accounts.ToList())
             { XamlRoot = XamlRoot };
+            App.ApplyDialogTheme(dlg);
             var ok = await dlg.ShowAsync();
             var acct = dlg.Result;
             if (ok != ContentDialogResult.Primary || acct is null) return;
 
             var root = App.ProjectRoot;
             var backup = await Task.Run(() => AccountMgmt.AddAccount(_accountService, root, _config, acct));
+            if (acct.Enabled && _picks is not null)
+            {
+                _picks.Add(acct.Id);
+                try { GenshinPickStore.SaveAtomic(root, _picks); } catch { /* 忽略勾选写入非致命异常 */ }
+            }
             App.ReportEvent(new LogEvent("OK",
                 $"已新增账号 {acct.Id} (UID {acct.Uid})，备份 {Path.GetFileName(backup)}"));
             await RefreshAsync(force: true);
@@ -107,6 +113,7 @@ public sealed partial class AccountsPage
             var dlg = new AccountEditDialog(acct, isNew: false, global?.Root ?? "",
                 _config.Accounts.ToList())
             { XamlRoot = XamlRoot };
+            App.ApplyDialogTheme(dlg);
             var ok = await dlg.ShowAsync();
             var edited = dlg.Result;
             if (ok != ContentDialogResult.Primary || edited is null) return;
@@ -124,6 +131,8 @@ public sealed partial class AccountsPage
                 else
                 {
                     backup=await Task.Run(()=>AccountEditor.RenameGenshin(root,AppPaths.BaseDirectory,acct,edited));
+                    try { GenshinPickStore.MigrateRenamedId(root, old, edited.Id); } catch { /* 忽略勾选迁移非致命异常 */ }
+                    if (_picks is not null && _picks.Remove(old)) _picks.Add(edited.Id);
                     var cache=RunHost.Instance.LastResults;
                     lock(cache) if(cache.Remove(old,out var last)) cache[edited.Id]=last;
                     if(_lastResultsLocal.Remove(old,out var local)) _lastResultsLocal[edited.Id]=local;
@@ -205,6 +214,10 @@ public sealed partial class AccountsPage
             var deleteSnapshot = dlg.DeleteSnapshot;
             var result = await Task.Run(() =>
                 AccountMgmt.DeleteAccount(_accountService, root, cfg, acct.Id, deleteSnapshot));
+            if (_picks is not null && _picks.Remove(acct.Id))
+            {
+                try { GenshinPickStore.SaveAtomic(root, _picks); } catch { /* 忽略勾选清理非致命异常 */ }
+            }
 
             App.ReportEvent(new LogEvent("OK",
                 $"已删除账号 {acct.Id} (UID {acct.Uid})" +
@@ -403,6 +416,7 @@ public sealed partial class AccountsPage
             }
 
             var dlg = new AccountOrderDialog(_config.Accounts, _config.Policy) { XamlRoot = XamlRoot };
+            App.ApplyDialogTheme(dlg);
             var ok = await dlg.ShowAsync();
             var ids = dlg.ResultIds;
             if (ok != ContentDialogResult.Primary || ids is null) return;
@@ -477,6 +491,7 @@ public sealed partial class AccountsPage
         var dlg=new ContentDialog { XamlRoot=XamlRoot, Title="更新原神凭证？", Content=form,
             PrimaryButtonText="确认更新", CloseButtonText="取消", DefaultButton=ContentDialogButton.Close,
             IsPrimaryButtonEnabled=pick.SelectedIndex>=0 };
+        App.ApplyDialogTheme(dlg);
         pick.SelectionChanged+=(_,_)=>dlg.IsPrimaryButtonEnabled=pick.SelectedIndex>=0;
         if(await dlg.ShowAsync()!=ContentDialogResult.Primary || pick.SelectedIndex<0) return;
         var chosen=choices[pick.SelectedIndex];
@@ -560,6 +575,15 @@ public sealed partial class AccountsPage
 
             // 0) 引导提示（需求要求的显式确认）
             Trace($"步骤 1/4 引导提示点已到达：请在游戏中手动登录账号 {acct.Id} 并正常退出（保存登录记录），然后点「继续」");
+            var expectedUid=acct.Uid;
+            var holdKey="G:"+(string.IsNullOrWhiteSpace(expectedUid)?acct.Id:expectedUid);
+            if (!dryRun && string.IsNullOrWhiteSpace(expectedUid))
+            {
+                var known=await Task.Run(()=>new AccountService().LoadSnapshots(root));
+                if(!known.TryGetValue(acct.Snapshot,out var old) || string.IsNullOrWhiteSpace(old.Uid))
+                    throw new InvalidOperationException("原快照缺少 UID，请在账号管理中补录");
+                expectedUid=old.Uid;
+            }
             if (interactive && !confirmedAfterExit)
             {
                 var go = await ConfirmAsync("捕获凭证",
@@ -597,7 +621,7 @@ public sealed partial class AccountsPage
                 }
             }
             Trace($"步骤 3/4 当前登录态 UID={liveUid ?? "(空)"}，目标账号 UID={acct.Uid}");
-            if (!dryRun && liveUid != acct.Uid)
+            if (!dryRun && liveUid != expectedUid)
             {
                 if (interactive)
                     await ShowInfoAsync("UID 不符",
@@ -617,10 +641,12 @@ public sealed partial class AccountsPage
             if (interactive)
                 await RunOnUiAsync(() => TxtCurrentAccount.Text = $"正在捕获凭证 {acct.Id}…");
 
-            var snapName = acct.Snapshot;
+            var existing = dryRun ? null : LoginHolds.Load(root).GetValueOrDefault(holdKey);
+            var recovering = existing is {RestoredAt:null};
+            var snapName = recovering ? "relogin_"+Guid.NewGuid().ToString("N") : acct.Snapshot;
             var escName = snapName.Replace("'", "''");
             var escDir = credDir.Replace("'", "''");
-            var escUid = acct.Uid.Replace("'", "''");
+            var escUid = expectedUid.Replace("'", "''");
             var script =
                 "$r = New-GenshinCredSnapshot -Name '" + escName + "' -Scope Identity -OutDir '" + escDir + "'" +
                 " -ExpectedUid '" + escUid + "' -Force; " +
@@ -638,7 +664,7 @@ public sealed partial class AccountsPage
             var capturedUid = parts.Length > 0 ? parts[0] : "";
 
             // 4) 校验返回 Uid 一致 → 刷新列表 → 成功弹框
-            if (capturedUid != acct.Uid)
+            if (capturedUid != expectedUid)
             {
                 Trace($"捕获返回 UID {capturedUid} 与账号 UID 不一致");
                 if (interactive)
@@ -647,11 +673,18 @@ public sealed partial class AccountsPage
                 return false;
             }
 
+            if (recovering && !LoginHolds.Stage(root,holdKey,snapName,true))
+                throw new InvalidOperationException("候选快照已保存，账号状态已变化，请刷新");
+            if(recovering && existing?.Candidate is string oldName)
+            {
+                try { LoginHolds.ArchiveCandidate(credDir,oldName,acct.Snapshot); }
+                catch(Exception){ Trace("旧候选快照归档失败，已保留"); }
+            }
             if (interactive) await RefreshAsync(force: true);
             Trace($"捕获成功：快照 {snapName}");
             if (interactive)
                 await ShowInfoAsync("捕获成功",
-                    $"账号 {acct.Id} (UID {acct.Uid}) 凭证捕获成功（快照 {snapName}）。");
+                    recovering ? "新凭证已单独保存，旧快照未覆盖。请到掉线账号页验证。" : $"账号 {acct.Id} (UID {acct.Uid}) 凭证捕获成功（快照 {snapName}）。");
             return true;
         }
         catch (Exception ex)

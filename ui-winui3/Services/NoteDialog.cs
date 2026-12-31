@@ -15,6 +15,7 @@ internal static class NoteDialog
             Text="请勿填写密码等敏感信息。群提醒是否显示备注可在全局设置的 QQ 机器人页面调整。"});
         var dialog=new ContentDialog { XamlRoot=root,Title="编辑备注 · UID "+uid,Content=form,
             PrimaryButtonText="保存",CloseButtonText="取消", DefaultButton=ContentDialogButton.Primary };
+        App.ApplyDialogTheme(dialog);
         return await dialog.ShowAsync()==ContentDialogResult.Primary ? input.Text.Trim() : null;
     }
 }

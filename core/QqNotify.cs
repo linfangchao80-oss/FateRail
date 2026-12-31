@@ -363,7 +363,7 @@ public static class QqNotifyService
             }
 
             // 2) 发一条测试消息到目标群
-            var (ok, message, code) = await PostMessageAsync(cfg, token!, "【双游账号助手】QQ 机器人连接测试成功");
+            var (ok, message, code) = await PostMessageAsync(cfg, token!, "【星缘巡航】QQ 机器人连接测试成功");
             onLog?.Invoke(ok ? "QQ 连接测试：已向目标群发送测试消息" : "QQ 连接测试：" + message);
             return (ok, ok ? "连接测试成功：已向目标群发送测试消息" : message, code);
         }

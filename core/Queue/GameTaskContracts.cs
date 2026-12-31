@@ -20,7 +20,8 @@ public enum QueueRunMode
     RetryFailed,
     Force,
     Resume,
-    Web
+    Web,
+    Recovery
 }
 
 /// <summary>单号运行期间的中断原因，用于区分全局停止、暂停、跳过与超时。</summary>
@@ -42,7 +43,8 @@ public enum GameOutcomeKind
     TimedOut,
     Paused,
     Cancelled,
-    FatalAbort
+    FatalAbort,
+    LoginExpired
 }
 
 /// <summary>单游戏的账号筛选与本轮会话准备请求。</summary>
@@ -96,7 +98,8 @@ public sealed record GameRunOutcome(
     string? FatalAbortReason = null,
     bool RecordAbortedRowBeforeThrow = false,
     DateTimeOffset? OwnLoginAt = null,
-    DateTimeOffset? InterruptedLoginAt = null);
+    DateTimeOffset? InterruptedLoginAt = null,
+    bool? ExpiryAlertNeeded = null);
 
 /// <summary>单游戏适配器向编排器上报的细粒度实时进度。</summary>
 public sealed record GameRunProgress(
@@ -104,7 +107,8 @@ public sealed record GameRunProgress(
     string ItemKey,
     string HintText,
     string? WebStageText = null,
-    bool PersistWebTrace = true);
+    bool PersistWebTrace = true,
+    string? TimeoutReason = null);
 
 /// <summary>
 /// 多游戏执行器抽象（无 UI 依赖）：

@@ -229,7 +229,11 @@ public sealed partial class DashboardPage : Page
         var todayKey = DateTime.Now.ToString("yyyyMMdd");
         var rowsToday = RunHistory.Latest(root, cfg.Accounts.Select(a => a.Id), todayKey, batch);
         var doneToday = DailyRunner.ReadDoneState(root, todayKey).ToHashSet(StringComparer.Ordinal);
-        s.TodayHasRecords = rowsToday.Count > 0 || doneToday.Count > 0;
+        if (!LoginHolds.TryLoad(root,out var holds)) s.TodayRows.Add(LoginHolds.Warning);
+            else foreach(var pair in holds.Where(p=>p.Value.RestoredAt==null))
+                s.TodayRows.Add((pair.Key.StartsWith("R:")?"星铁":"原神")+GroupReport.Tail(pair.Key[2..])+
+                    (pair.Value.Pending?" · 待验证":" · 需重新登录"));
+            s.TodayHasRecords = s.TodayRows.Count>0 || rowsToday.Count > 0 || doneToday.Count > 0;
 
         if (s.TodayHasRecords)
         {

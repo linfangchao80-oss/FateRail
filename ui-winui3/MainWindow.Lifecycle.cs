@@ -38,9 +38,14 @@ public sealed partial class MainWindow
             try{
                 await Task.Delay(550);
                 OpenCenter(this,null!);
-                for(int i=0;i<5;i++){
+                for(int i=0;i<7;i++){
                     Draw(i); await Task.Delay(250);
-                    if(CenterBody.Children.Count<2 || CenterBody.Children.Last() is TextBlock)throw new InvalidOperationException("总览页 "+i+" 加载失败 "+(CenterBody.Children.LastOrDefault() as TextBlock)?.Text);
+                    if(CenterShell.Visibility!=Visibility.Visible)
+                        throw new InvalidOperationException("总览页 "+i+" 未显示 CenterShell");
+                    if(CenterNav.SelectedItem is not NavigationViewItem nav || nav.Tag?.ToString()!=i.ToString())
+                        throw new InvalidOperationException("总览页 "+i+" 左侧导航选中态不匹配");
+                    if(CenterBody.Children.Count<2 || CenterBody.Children.Last() is TextBlock)
+                        throw new InvalidOperationException("总览页 "+i+" 加载失败 "+(CenterBody.Children.LastOrDefault() as TextBlock)?.Text);
                 }
                 System.IO.File.WriteAllText(System.IO.Path.Combine(App.ProjectRoot,"center-smoke.txt"),"PASS "+RootGrid.ActualTheme);
             }catch(Exception ex){App.CrashLog("center smoke",ex);}
@@ -226,6 +231,12 @@ public sealed partial class MainWindow
             // RunHost.CancelAndWaitAsync 的取消信号；取消语义不变：定时等待被取消仍由
             // CliModes 收 3，--run 中止仍按既有 report 计算结果收尾）。
             try { _ = RunHost.Instance.CancelAndWaitAsync(); } catch { /* 忽略 */ }
+            try
+            {
+                if (_queueCoordinator?.IsRunning == true)
+                    _ = _queueCoordinator.RequestStop();
+            }
+            catch { /* 忽略 */ }
             return;
         }
 
@@ -239,8 +250,30 @@ public sealed partial class MainWindow
             _ = Task.Delay(TimeSpan.FromSeconds(2.5)).ContinueWith(
                 _ => HardExit(finalCode), TaskScheduler.Default);
         }
+
+        if (System.Threading.Volatile.Read(ref webServer) != null ||
+            System.Threading.Volatile.Read(ref httpsServer) != null)
+        {
+            _ = DisposeWebThenExitAsync(finalCode, DoExit);
+            return;
+        }
+
         if (DispatcherQueue.HasThreadAccess) DoExit();
         else if (!UiDispatch.Post(DispatcherQueue, DoExit)) DoExit();  // 队列已关则原地硬退
+    }
+
+    private async Task DisposeWebThenExitAsync(int finalCode, Action doExit)
+    {
+        try
+        {
+            await DisposeWebServersAsync();
+        }
+        catch (Exception ex)
+        {
+            App.CrashLog("退出释放 Web 服务", ex);
+        }
+        if (DispatcherQueue.HasThreadAccess) doExit();
+        else if (!UiDispatch.Post(DispatcherQueue, doExit)) doExit();  // 队列已关则原地硬退
     }
 
     /// <summary>推迟收尾的兜底：120 秒仍没等到运行结果就按当前已知码强退（防收尾悬挂把进程吊死）。</summary>

@@ -17,7 +17,7 @@ public static class AccountNotes
     public static Dictionary<string,string> Read(string root, bool rail)
     {
         var entries=new Dictionary<string,string>(StringComparer.Ordinal);
-        foreach(var row in Rows(Parse(File.ReadAllText(Path.Combine(root,"accounts.json")))))
+        foreach(var row in Rows(Parse(JsonFile.Read(Path.Combine(root,"accounts.json")))))
         {
             var key=row?[rail?"uid":"id"]?.ToString();
             if(!string.IsNullOrEmpty(key)) entries.Add(key,row?["note"]?.ToString() ?? "");
@@ -27,25 +27,38 @@ public static class AccountNotes
 
     public static void Save(string root, bool rail, string key, string uid, string original, string value)
     {
-        var file=Path.Combine(root,"accounts.json");
-        var raw=File.ReadAllText(file);
-        var doc=Parse(raw);
-        var row=Rows(doc).SingleOrDefault(x=>x?[rail?"uid":"id"]?.ToString()==key);
-        if(row==null || row["uid"]?.ToString()!=uid || (row["note"]?.ToString()??"")!=original)
-            throw new InvalidOperationException("账号或备注已变更，请刷新后重试。");
-        value=value.Trim();
-        if(original==value)return;
-        row["note"]=value;
-        var temp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try
+        var file = Path.Combine(root, "accounts.json");
+        JsonFile.Update(file, () =>
         {
-            File.WriteAllText(temp,doc!.ToJsonString(new JsonSerializerOptions{
-                WriteIndented=true, Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-            }),new UTF8Encoding(false));
-            if(File.ReadAllText(file)!=raw) throw new InvalidOperationException("清单已更新，请刷新后重试。");
-            File.Replace(temp,file,file+".bak-note-"+DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff"));
-        }
-        finally { if(File.Exists(temp)) File.Delete(temp); }
+            var raw = JsonFile.Read(file);
+            var doc = Parse(raw);
+            var row = Rows(doc).SingleOrDefault(x => x?[rail ? "uid" : "id"]?.ToString() == key);
+            if (row == null || row["uid"]?.ToString() != uid || (row["note"]?.ToString() ?? "") != original)
+                throw new InvalidOperationException("账号或备注已变更，请刷新后重试。");
+            value = value.Trim();
+            if (original == value) return;
+            row["note"] = value;
+            File.Copy(file, file + ".bak-note-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fffffff"), overwrite: true);
+            var content = doc!.ToJsonString(new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+            JsonFile.WriteText(file, content);
+            try
+            {
+                var backups = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(file))!)
+                    .GetFiles("accounts.json.bak-note-*")
+                    .OrderByDescending(f => f.Name, StringComparer.Ordinal)
+                    .Skip(3);
+                foreach (var f in backups)
+                {
+                    try { f.Delete(); }
+                    catch { }
+                }
+            }
+            catch { }
+        });
     }
 
     public static IReadOnlyDictionary<string,string>? ForGroup(string root, bool rail)
@@ -55,7 +68,7 @@ public static class AccountNotes
             var dir=rail?Path.Combine(root,"StarRail"):root;
             var map=Read(dir,rail);
             if(rail){
-                foreach(var row in Rows(Parse(File.ReadAllText(Path.Combine(dir,"accounts.json"))))){
+                foreach(var row in Rows(Parse(JsonFile.Read(Path.Combine(dir,"accounts.json"))))){
                     var key=row?["uid"]?.ToString();
                     if(key!=null && Label(map,key).Length==0)map[key]=row?["name"]?.ToString()??"";
                 }

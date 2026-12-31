@@ -692,7 +692,7 @@ function New-GenshinCredSnapshot {
 
         业务用法：每个账号刚登录成功后立刻各做一次（凭证槽位只有一个，事后无法补）。
     .PARAMETER Name
-        快照名，如 A_100000001。只允许字母数字、下划线、点、短横线。
+        快照名，如 A_103654271。只允许字母数字、下划线、点、短横线。
     .PARAMETER OutDir
         输出目录，默认 <工程根>\out\creds。
     .PARAMETER Scope
@@ -702,14 +702,14 @@ function New-GenshinCredSnapshot {
     .OUTPUTS
         PSCustomObject：Name/Path/Uid/ValueCount/PlaintextSize/EncryptedSize/CapturedAt/Scope
     .EXAMPLE
-        New-GenshinCredSnapshot -Name A_100000001
+        New-GenshinCredSnapshot -Name A_103654271
     .EXAMPLE
         New-GenshinCredSnapshot -Name baseline_full -Scope Full -Force
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory, HelpMessage = '快照名，如 A_100000001')]
+        [Parameter(Mandatory, HelpMessage = '快照名，如 A_103654271')]
         [ValidateNotNullOrEmpty()]
         [ValidatePattern('^[A-Za-z0-9_.-]+$')]
         [string] $Name,
@@ -939,7 +939,7 @@ function Compare-GenshinCredSnapshot {
     .OUTPUTS
         PSCustomObject[]：ValueName/SnapshotLength/LiveLength/IsSame/Status
     .EXAMPLE
-        Compare-GenshinCredSnapshot -Name A_100000001
+        Compare-GenshinCredSnapshot -Name A_103654271
     #>
     [CmdletBinding(DefaultParameterSetName = 'ByName')]
     [OutputType([pscustomobject[]])]
@@ -1153,9 +1153,9 @@ function Restore-GenshinCredSnapshot {
         Skipped 只装「按策略没写」的项（USD_ 默认策略 + 设备指纹一致）；
         内容与当前注册表相同但确实写回过的项记在 Unchanged/UnchangedNames。
     .EXAMPLE
-        Restore-GenshinCredSnapshot -Name A_100000001 -DryRun
+        Restore-GenshinCredSnapshot -Name A_103654271 -DryRun
     .EXAMPLE
-        Restore-GenshinCredSnapshot -Name A_100000001
+        Restore-GenshinCredSnapshot -Name A_103654271
     #>
     [CmdletBinding(DefaultParameterSetName = 'ByName', SupportsShouldProcess)]
     [OutputType([pscustomobject])]

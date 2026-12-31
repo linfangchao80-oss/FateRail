@@ -4,8 +4,13 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <ScrollViewer VerticalScrollBarVisibility="Auto">
-        <!-- MaxWidth 限宽：最大化时不把卡片摊到全屏宽度（设置页保持“内容自然高度 + 下方留白”） -->
-        <StackPanel Padding="24,16,24,24" Spacing="16" MaxWidth="980" HorizontalAlignment="Stretch">
+        <!-- 贴左自适应铺展：宽屏下最高 1200px 且紧贴左侧导航栏，告别最大化时左侧大空位 -->
+        <Grid Padding="24,16,24,24" HorizontalAlignment="Stretch">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="10000*" MaxWidth="1200" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0" Spacing="16" HorizontalAlignment="Stretch">
 
             <!-- ====================== 原神游戏路径 ====================== -->
             <Border Style="{StaticResource CardStyle}">
@@ -136,6 +141,7 @@
                 </StackPanel>
             </Border>
 
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

@@ -76,4 +76,33 @@ public static class UiDispatch
         }
         return queue.TryEnqueue(() => action());
     }
+
+    private sealed class DispatcherQueueInvoker : IUiThreadInvoker
+    {
+        private readonly DispatcherQueue _queue;
+        public DispatcherQueueInvoker(DispatcherQueue queue) => _queue = queue;
+        public bool HasThreadAccess => _queue.HasThreadAccess;
+        public bool TryEnqueue(Action action) => _queue.TryEnqueue(() => action());
+    }
+
+    /// <summary>
+    /// 安全调度回 UI 线程并等待完成：队列为 null 或拒绝调度时记录 WARN 诊断并返回 false，绝不抛错。
+    /// 回调自身抛出的异常仍正常传播给调用方。
+    /// </summary>
+    public static Task<bool> TryRunAsync(DispatcherQueue? queue, string context, Action action)
+        => UiThreadGuard.TryRunAsync(
+            queue is null ? null : new DispatcherQueueInvoker(queue),
+            context,
+            action,
+            static msg => App.ReportEvent(new LogEvent("WARN", msg)));
+
+    /// <summary>
+    /// 安全投递到 UI 线程（不等待）：队列为 null 或拒绝调度时记录 WARN 诊断并返回 false，绝不抛错。
+    /// </summary>
+    public static bool TryPost(DispatcherQueue? queue, string context, Action action)
+        => UiThreadGuard.TryPost(
+            queue is null ? null : new DispatcherQueueInvoker(queue),
+            context,
+            action,
+            static msg => App.ReportEvent(new LogEvent("WARN", msg)));
 }

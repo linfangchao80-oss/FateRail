@@ -22,8 +22,8 @@
         "schema": 2,
         "m7a": { "exe","installDir","dataDir","displayName" },   // 可选：全局默认实例（兜底）
         "accounts": [
-          { "uid": "100000002", "name": "示例小号", "server": "cn",
-            "snapshot": "A_100000002.lkcred", "capturedAtUtc": "2026-12-11T03:34:06.038Z",
+          { "uid": "165806047", "name": "大湿小号", "server": "cn",
+            "snapshot": "A_165806047.lkcred", "capturedAtUtc": "2026-12-11T03:34:06.038Z",
             "note": "",
             "m7a": { "exe","installDir","dataDir","displayName" } }   // 可选：账号自己的实例绑定
         ]
@@ -139,6 +139,25 @@ function ConvertTo-AccountCanonUtc {
     return ConvertTo-AccountIsoUtc -Time $dt
 }
 
+function ConvertTo-AccountEnabled {
+    <#
+    .SYNOPSIS
+        解析账号条目 enabled 布尔字段：缺失或 $null 视为 $true（向后兼容存量 schema 2）。
+    #>
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param([Parameter(Mandatory)][object] $Entry)
+    if (-not $Entry.PSObject.Properties['enabled'] -or $null -eq $Entry.enabled) { return $true }
+    $val = $Entry.enabled
+    if ($val -is [bool]) { return $val }
+    if ($val -is [string]) {
+        $s = $val.Trim().ToLowerInvariant()
+        if ($s -in @('false', '0')) { return $false }
+        if ($s -in @('true', '1', '')) { return $true }
+    }
+    return [bool]$val
+}
+
 function ConvertTo-AccountEntry {
     <#
     .SYNOPSIS
@@ -171,6 +190,7 @@ function ConvertTo-AccountEntry {
             if ($null -ne $canon) { $canon } else { [string]$Entry.capturedAtUtc }
         } else { '' }
         note         = if ($Entry.PSObject.Properties['note']) { [string]$Entry.note } else { '' }
+        enabled      = (ConvertTo-AccountEnabled -Entry $Entry)
         m7a          = $m7a
     }
 }
@@ -253,7 +273,7 @@ function ConvertTo-M7ABindingObject {
         把绑定（原始对象/Hashtable）规范化成固定四字段对象（exe/installDir/dataDir/displayName，
         其余键一律丢弃）。结构性错误直接抛错（中文、可操作、带 Owner 定位）。
     .PARAMETER Owner
-        错误定位前缀，例如「账号 100000001（示例账号A）」或「全局默认」。
+        错误定位前缀，例如「账号 100200570（林方超）」或「全局默认」。
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -449,6 +469,124 @@ function Get-StarRailAccountRegistryPath {
     return (Join-Path $Root $script:AccountRegistryFileName)
 }
 
+function Get-StarRailRegistryMutexName {
+    param([Parameter(Mandatory)][string] $RegistryPath)
+
+    $full = [System.IO.Path]::GetFullPath($RegistryPath).ToUpperInvariant()
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($full)
+    $hex = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes))
+    return 'GenshinMulti-' + $hex
+}
+
+function New-StarRailRegistryMutex {
+    param([Parameter(Mandatory)][string] $Name)
+
+    try {
+        return [System.Threading.Mutex]::new($false, "Global\$Name")
+    }
+    catch [System.UnauthorizedAccessException] {
+        return [System.Threading.Mutex]::new($false, "Local\$Name")
+    }
+}
+
+function Invoke-StarRailRegistryLock {
+    param(
+        [Parameter(Mandatory)][string] $RegistryPath,
+        [Parameter(Mandatory)][scriptblock] $ScriptBlock
+    )
+
+    $mutexName = Get-StarRailRegistryMutexName -RegistryPath $RegistryPath
+    $mutex = New-StarRailRegistryMutex -Name $mutexName
+    $acquired = $false
+    try {
+        try {
+            $acquired = $mutex.WaitOne([TimeSpan]::FromSeconds(10))
+            if (-not $acquired) {
+                throw [System.TimeoutException]::new("等待写入超时：$RegistryPath")
+            }
+        }
+        catch [System.Threading.AbandonedMutexException] {
+            $acquired = $true
+        }
+        try {
+            & $ScriptBlock
+        }
+        finally {
+            if ($acquired) { $mutex.ReleaseMutex() }
+        }
+    }
+    finally {
+        $mutex.Dispose()
+    }
+}
+
+function Read-StarRailRegistryText {
+    param([Parameter(Mandatory)][string] $RegistryPath)
+
+    $delays = @(25, 45, 70, 100, 120)
+    $attempt = 0
+    while ($true) {
+        $fs = $null
+        $reader = $null
+        try {
+            $fs = [System.IO.FileStream]::new(
+                $RegistryPath,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::Read,
+                ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+            )
+            $reader = [System.IO.StreamReader]::new($fs, [System.Text.UTF8Encoding]::new($false), $true)
+            return $reader.ReadToEnd()
+        }
+        catch {
+            # PowerShell wraps .NET file exceptions in MethodInvocationException.
+            $exception = $_.Exception.GetBaseException()
+            $retryable = (
+                ($exception -is [System.IO.IOException] -and
+                    $exception -isnot [System.IO.FileNotFoundException] -and
+                    $exception -isnot [System.IO.DirectoryNotFoundException]) -or
+                $exception -is [System.UnauthorizedAccessException]
+            )
+            if (-not $retryable -or $attempt -ge $delays.Count) { throw }
+            Start-Sleep -Milliseconds $delays[$attempt]
+            $attempt++
+        }
+        finally {
+            if ($null -ne $reader) { $reader.Dispose() }
+            if ($null -ne $fs) { $fs.Dispose() }
+        }
+    }
+}
+
+function Move-StarRailRegistryFileWithRetry {
+    param(
+        [Parameter(Mandatory)][string] $TempPath,
+        [Parameter(Mandatory)][string] $DestinationPath
+    )
+
+    $delays = @(20, 40, 60, 80, 100)
+    $attempt = 0
+    while ($true) {
+        try {
+            [System.IO.File]::Move($TempPath, $DestinationPath, $true)
+            return
+        }
+        catch {
+            # PowerShell wraps .NET file exceptions in MethodInvocationException.
+            $exception = $_.Exception.GetBaseException()
+            $retryable = (
+                ($exception -is [System.IO.IOException] -and
+                    $exception -isnot [System.IO.FileNotFoundException] -and
+                    $exception -isnot [System.IO.DirectoryNotFoundException]) -or
+                $exception -is [System.UnauthorizedAccessException]
+            )
+            if (-not $retryable -or $attempt -ge $delays.Count) { throw }
+            Start-Sleep -Milliseconds $delays[$attempt]
+            $attempt++
+        }
+    }
+}
+
 function Read-StarRailAccountRegistry {
     <#
     .SYNOPSIS
@@ -467,18 +605,21 @@ function Read-StarRailAccountRegistry {
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
     )
 
-    if (-not (Test-Path -LiteralPath $RegistryPath)) {
+    $text = $null
+    try {
+        $text = Read-StarRailRegistryText -RegistryPath $RegistryPath
+    }
+    catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
         return [pscustomobject]@{
-            schema   = [int]$script:AccountRegistrySchema
+            schema   = 2
             m7a      = $null
             accounts = @()
         }
     }
 
-    $text = Get-Content -LiteralPath $RegistryPath -Raw -Encoding utf8
     if ([string]::IsNullOrWhiteSpace($text)) {
         return [pscustomobject]@{
-            schema   = [int]$script:AccountRegistrySchema
+            schema   = 2
             m7a      = $null
             accounts = @()
         }
@@ -515,30 +656,83 @@ function Read-StarRailAccountRegistry {
 
     if ($schema -eq 1) {
         # ── schema 1 → 2 自动迁移（幂等）：字节级备份 → 原子写 schema 2 ──
-        $migrated = [pscustomobject]@{
-            schema   = 2
-            m7a      = $null
-            accounts = $entries.ToArray()
+        $migrationResult = Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+            $lockedText = $null
+            try {
+                $lockedText = Read-StarRailRegistryText -RegistryPath $RegistryPath
+            }
+            catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] {
+                return [pscustomobject]@{
+                    schema   = 2
+                    m7a      = $null
+                    accounts = @()
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($lockedText)) {
+                return [pscustomobject]@{
+                    schema   = 2
+                    m7a      = $null
+                    accounts = @()
+                }
+            }
+
+            try {
+                $lockedDoc = $lockedText | ConvertFrom-Json -ErrorAction Stop
+            }
+            catch {
+                throw "清单文件不是合法 JSON，可能已损坏（拒绝自动覆盖，请手工修复或删除后重建）：$RegistryPath（$($_.Exception.Message)）"
+            }
+
+            $lockedSchema = if ($lockedDoc.PSObject.Properties['schema']) { [int]$lockedDoc.schema } else { 0 }
+            $lockedEntries = [System.Collections.Generic.List[object]]::new()
+            if ($lockedDoc.PSObject.Properties['accounts'] -and $null -ne $lockedDoc.accounts) {
+                foreach ($e in @($lockedDoc.accounts)) {
+                    $lockedEntries.Add((ConvertTo-AccountEntry -Entry $e))
+                }
+            }
+            $lockedDefault = $null
+            if ($lockedSchema -ge 2 -and $lockedDoc.PSObject.Properties['m7a'] -and $null -ne $lockedDoc.m7a) {
+                $lockedDefault = ConvertTo-M7ABindingObject -Binding $lockedDoc.m7a -Owner '全局默认'
+            }
+
+            if ($lockedSchema -eq 2) {
+                return [pscustomobject]@{
+                    schema   = 2
+                    m7a      = $lockedDefault
+                    accounts = $lockedEntries.ToArray()
+                }
+            }
+
+            if ($lockedSchema -eq 1) {
+                $migrated = [pscustomobject]@{
+                    schema   = 2
+                    m7a      = $null
+                    accounts = $lockedEntries.ToArray()
+                }
+                $dir = Split-Path -Parent $RegistryPath
+                if ([string]::IsNullOrWhiteSpace($dir)) { throw "清单路径不含目录，无法迁移：$RegistryPath" }
+                $fileName = [System.IO.Path]::GetFileName($RegistryPath)
+                $backupPath = Join-Path $dir ($fileName + '.bak-schema1-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.bak')
+                try {
+                    # 字节级备份（Copy 不改写、不做任何编码转换）
+                    [System.IO.File]::Copy($RegistryPath, $backupPath, $false)
+                }
+                catch {
+                    throw "清单 schema 1 → 2 自动迁移失败：原文件字节级备份失败（目标 $backupPath），已中止迁移、原文件未被改动。（$($_.Exception.Message)）"
+                }
+                try {
+                    Save-StarRailAccountRegistry -Registry $migrated -RegistryPath $RegistryPath
+                }
+                catch {
+                    throw "清单 schema 1 → 2 自动迁移失败：迁移后写入失败，原文件未被改动（备份在 $backupPath）。（$($_.Exception.Message)）"
+                }
+                Write-AccountRegistryLog -Action 'Migrate-Schema1To2' -Detail "file=$RegistryPath backup=$backupPath accounts=$($lockedEntries.Count)"
+                return $migrated
+            }
+
+            throw "清单 schema 版本不受支持：$lockedSchema（期望 2；schema 1 会自动迁移）。文件：$RegistryPath"
         }
-        $dir = Split-Path -Parent $RegistryPath
-        if ([string]::IsNullOrWhiteSpace($dir)) { throw "清单路径不含目录，无法迁移：$RegistryPath" }
-        $fileName = [System.IO.Path]::GetFileName($RegistryPath)
-        $backupPath = Join-Path $dir ($fileName + '.bak-schema1-' + (Get-Date).ToString('yyyyMMdd-HHmmss') + '.bak')
-        try {
-            # 字节级备份（Copy 不改写、不做任何编码转换）
-            [System.IO.File]::Copy($RegistryPath, $backupPath, $false)
-        }
-        catch {
-            throw "清单 schema 1 → 2 自动迁移失败：原文件字节级备份失败（目标 $backupPath），已中止迁移、原文件未被改动。（$($_.Exception.Message)）"
-        }
-        try {
-            Save-StarRailAccountRegistry -Registry $migrated -RegistryPath $RegistryPath
-        }
-        catch {
-            throw "清单 schema 1 → 2 自动迁移失败：迁移后写入失败，原文件未被改动（备份在 $backupPath）。（$($_.Exception.Message)）"
-        }
-        Write-AccountRegistryLog -Action 'Migrate-Schema1To2' -Detail "file=$RegistryPath backup=$backupPath accounts=$($entries.Count)"
-        return $migrated
+        return $migrationResult
     }
 
     throw "清单 schema 版本不受支持：$schema（期望 2；schema 1 会自动迁移）。文件：$RegistryPath"
@@ -587,6 +781,7 @@ function Save-StarRailAccountRegistry {
             snapshot      = $e.snapshot
             capturedAtUtc = $e.capturedAtUtc
             note          = $e.note
+            enabled       = [bool]$e.enabled
         }
         if ($null -ne $e.m7a) {
             $doc['m7a'] = [ordered]@{
@@ -611,24 +806,41 @@ function Save-StarRailAccountRegistry {
     }
     $ordered['accounts'] = @($accountDocs.ToArray())
 
-    $dir = Split-Path -Parent $RegistryPath
-    if ([string]::IsNullOrWhiteSpace($dir)) { throw "清单路径不含目录：$RegistryPath" }
-    if (-not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-
     $json = [pscustomobject]$ordered | ConvertTo-Json -Depth 10
-    $tmp = Join-Path $dir ($script:AccountRegistryFileName + '.tmp-' + [guid]::NewGuid().ToString('N'))
-    try {
-        [System.IO.File]::WriteAllText($tmp, $json + "`n", [System.Text.UTF8Encoding]::new($false))
-        # 同目录 → 同卷；Move(overwrite) = MoveFileEx(REPLACE_EXISTING)，替换是原子的。
-        # （File.Replace 的 PowerShell $null 备份路径会被编组成空串而抛错，故不用。）
-        [System.IO.File]::Move($tmp, $RegistryPath, $true)
-    }
-    finally {
-        if (Test-Path -LiteralPath $tmp) {
-            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $dir = Split-Path -Parent $RegistryPath
+        if ([string]::IsNullOrWhiteSpace($dir)) { throw "清单路径不含目录：$RegistryPath" }
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
         }
+
+        $tmp = Join-Path $dir ($script:AccountRegistryFileName + '.tmp-' + [guid]::NewGuid().ToString('N'))
+        try {
+            [System.IO.File]::WriteAllText($tmp, $json + "`n", [System.Text.UTF8Encoding]::new($false))
+            # 同目录 → 同卷；Move(overwrite) = MoveFileEx(REPLACE_EXISTING)，替换是原子的。
+            # （File.Replace 的 PowerShell $null 备份路径会被编组成空串而抛错，故不用。）
+            Move-StarRailRegistryFileWithRetry -TempPath $tmp -DestinationPath $RegistryPath
+        }
+        finally {
+            if (Test-Path -LiteralPath $tmp) {
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
+function Update-StarRailAccountRegistry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][scriptblock] $Mutate,
+        [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
+    )
+    Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $updated = & $Mutate $registry
+        if ($null -eq $updated) { $updated = $registry }
+        Save-StarRailAccountRegistry -Registry $updated -RegistryPath $RegistryPath
+        return $updated
     }
 }
 
@@ -693,6 +905,10 @@ function Register-StarRailAccount {
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
     )
 
+    $hasName = $PSBoundParameters.ContainsKey('Name')
+    $hasServer = $PSBoundParameters.ContainsKey('Server')
+    $hasNote = $PSBoundParameters.ContainsKey('Note')
+
     # ── 1. 文件存在性 ──
     if (-not (Test-Path -LiteralPath $SnapshotPath)) {
         throw "快照文件不存在，拒绝登记：$SnapshotPath"
@@ -730,54 +946,58 @@ function Register-StarRailAccount {
     }
 
     # ── 5. 读清单 → 按 UID upsert ──
-    $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
-    $list = [System.Collections.Generic.List[object]]::new()
-    foreach ($e in @($registry.accounts)) { $list.Add($e) }
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($registry.accounts)) { $list.Add($e) }
 
-    $existing = $null
-    foreach ($e in $list) { if ($e.uid -eq $uid) { $existing = $e; break } }
+        $existing = $null
+        foreach ($e in $list) { if ($e.uid -eq $uid) { $existing = $e; break } }
 
-    if ($null -ne $existing) {
-        # 更新：snapshot / capturedAtUtc 必刷新；name/server/note 显式提供才覆盖；
-        # **原有 m7a 实例绑定必须保留**（登记/更新绝不丢绑定）
-        $updated = [pscustomobject]@{
-            uid           = $uid
-            name          = if ($PSBoundParameters.ContainsKey('Name')) { $Name } else { $existing.name }
-            server        = if ($PSBoundParameters.ContainsKey('Server')) { $Server } else { $existing.server }
-            snapshot      = $fileName
-            capturedAtUtc = $capturedCanon
-            note          = if ($PSBoundParameters.ContainsKey('Note')) { $Note } else { $existing.note }
-            m7a           = $existing.m7a
+        if ($null -ne $existing) {
+            # 更新：snapshot / capturedAtUtc 必刷新；name/server/note 显式提供才覆盖；
+            # **原有 m7a 实例绑定必须保留**（登记/更新绝不丢绑定）
+            $updated = [pscustomobject]@{
+                uid           = $uid
+                name          = if ($hasName) { $Name } else { $existing.name }
+                server        = if ($hasServer) { $Server } else { $existing.server }
+                snapshot      = $fileName
+                capturedAtUtc = $capturedCanon
+                note          = if ($hasNote) { $Note } else { $existing.note }
+                enabled       = (ConvertTo-AccountEnabled -Entry $existing)
+                m7a           = $existing.m7a
+            }
+            for ($i = 0; $i -lt $list.Count; $i++) {
+                if ($list[$i].uid -eq $uid) { $list[$i] = $updated; break }
+            }
+            $action = 'Updated'
         }
-        for ($i = 0; $i -lt $list.Count; $i++) {
-            if ($list[$i].uid -eq $uid) { $list[$i] = $updated; break }
+        else {
+            $updated = [pscustomobject]@{
+                uid           = $uid
+                name          = $Name
+                server        = $Server
+                snapshot      = $fileName
+                capturedAtUtc = $capturedCanon
+                note          = $Note
+                enabled       = $true
+                m7a           = $null   # 新建账号默认不带绑定
+            }
+            $list.Add($updated)
+            $action = 'Created'
         }
-        $action = 'Updated'
-    }
-    else {
-        $updated = [pscustomobject]@{
-            uid           = $uid
-            name          = $Name
-            server        = $Server
-            snapshot      = $fileName
-            capturedAtUtc = $capturedCanon
-            note          = $Note
-            m7a           = $null   # 新建账号默认不带绑定
+
+        # 保存时保留全局默认绑定（若有）
+        $defaultBinding = $null
+        if ($registry.PSObject.Properties['m7a']) { $defaultBinding = $registry.m7a }
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $defaultBinding }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action "Register-$action" -Detail "uid=$uid snapshot=$fileName capturedAtUtc=$capturedCanon"
+
+        return [pscustomobject]@{
+            Action       = $action
+            Entry        = $updated
+            RegistryPath = $RegistryPath
         }
-        $list.Add($updated)
-        $action = 'Created'
-    }
-
-    # 保存时保留全局默认绑定（若有）
-    $defaultBinding = $null
-    if ($registry.PSObject.Properties['m7a']) { $defaultBinding = $registry.m7a }
-    Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $defaultBinding }) -RegistryPath $RegistryPath
-    Write-AccountRegistryLog -Action "Register-$action" -Detail "uid=$uid snapshot=$fileName capturedAtUtc=$capturedCanon"
-
-    return [pscustomobject]@{
-        Action       = $action
-        Entry        = $updated
-        RegistryPath = $RegistryPath
     }
 }
 
@@ -903,6 +1123,7 @@ function Get-StarRailAccountList {
                 SnapshotExists  = $exists
                 Status          = $status
                 ThresholdHours  = $threshold
+                Enabled         = [bool]$e.enabled
                 M7aBinding      = $m.State
                 M7aDisplayName  = $m.DisplayName
                 M7aExe          = $m.Exe
@@ -1015,30 +1236,33 @@ function Set-StarRailAccountM7ABinding {
         [Parameter(Mandatory)][object] $Binding,
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
     )
-    $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
-    $list = [System.Collections.Generic.List[object]]::new()
-    foreach ($e in @($registry.accounts)) { $list.Add($e) }
-    $idx = -1
-    for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
-    if ($idx -lt 0) {
-        throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法绑定小助手实例。请先登记该账号（Manage-Accounts.ps1 -Action Register）。"
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($registry.accounts)) { $list.Add($e) }
+        $idx = -1
+        for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
+        if ($idx -lt 0) {
+            throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法绑定小助手实例。请先登记该账号（Manage-Accounts.ps1 -Action Register）。"
+        }
+        $entry = $list[$idx]
+        $owner = "账号 $TargetUid（$($entry.name)）"
+        $normalized = ConvertTo-M7ABindingObject -Binding $Binding -Owner $owner
+        $updated = [pscustomobject]@{
+            uid           = $entry.uid
+            name          = $entry.name
+            server        = $entry.server
+            snapshot      = $entry.snapshot
+            capturedAtUtc = $entry.capturedAtUtc
+            note          = $entry.note
+            enabled       = (ConvertTo-AccountEnabled -Entry $entry)
+            m7a           = $normalized
+        }
+        $list[$idx] = $updated
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $registry.m7a }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action 'BindInstance' -Detail "uid=$TargetUid instance=$($normalized.displayName) exe=$($normalized.exe) dataDir=$($normalized.dataDir)"
+        return $updated
     }
-    $entry = $list[$idx]
-    $owner = "账号 $TargetUid（$($entry.name)）"
-    $normalized = ConvertTo-M7ABindingObject -Binding $Binding -Owner $owner
-    $updated = [pscustomobject]@{
-        uid           = $entry.uid
-        name          = $entry.name
-        server        = $entry.server
-        snapshot      = $entry.snapshot
-        capturedAtUtc = $entry.capturedAtUtc
-        note          = $entry.note
-        m7a           = $normalized
-    }
-    $list[$idx] = $updated
-    Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $registry.m7a }) -RegistryPath $RegistryPath
-    Write-AccountRegistryLog -Action 'BindInstance' -Detail "uid=$TargetUid instance=$($normalized.displayName) exe=$($normalized.exe) dataDir=$($normalized.dataDir)"
-    return $updated
 }
 
 function Remove-StarRailAccountM7ABinding {
@@ -1052,31 +1276,34 @@ function Remove-StarRailAccountM7ABinding {
         [Parameter(Mandatory)][ValidatePattern('^\d+$')][string] $TargetUid,
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
     )
-    $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
-    $list = [System.Collections.Generic.List[object]]::new()
-    foreach ($e in @($registry.accounts)) { $list.Add($e) }
-    $idx = -1
-    for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
-    if ($idx -lt 0) {
-        throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法解除绑定。"
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($registry.accounts)) { $list.Add($e) }
+        $idx = -1
+        for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
+        if ($idx -lt 0) {
+            throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法解除绑定。"
+        }
+        $entry = $list[$idx]
+        if ($null -eq $entry.m7a) {
+            throw "账号 $TargetUid（$($entry.name)）本来就没有绑定小助手实例，无需解除。"
+        }
+        $updated = [pscustomobject]@{
+            uid           = $entry.uid
+            name          = $entry.name
+            server        = $entry.server
+            snapshot      = $entry.snapshot
+            capturedAtUtc = $entry.capturedAtUtc
+            note          = $entry.note
+            enabled       = (ConvertTo-AccountEnabled -Entry $entry)
+            m7a           = $null
+        }
+        $list[$idx] = $updated
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $registry.m7a }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action 'UnbindInstance' -Detail "uid=$TargetUid"
+        return $updated
     }
-    $entry = $list[$idx]
-    if ($null -eq $entry.m7a) {
-        throw "账号 $TargetUid（$($entry.name)）本来就没有绑定小助手实例，无需解除。"
-    }
-    $updated = [pscustomobject]@{
-        uid           = $entry.uid
-        name          = $entry.name
-        server        = $entry.server
-        snapshot      = $entry.snapshot
-        capturedAtUtc = $entry.capturedAtUtc
-        note          = $entry.note
-        m7a           = $null
-    }
-    $list[$idx] = $updated
-    Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $registry.m7a }) -RegistryPath $RegistryPath
-    Write-AccountRegistryLog -Action 'UnbindInstance' -Detail "uid=$TargetUid"
-    return $updated
 }
 
 function Set-StarRailDefaultM7ABinding {
@@ -1090,11 +1317,13 @@ function Set-StarRailDefaultM7ABinding {
         [Parameter(Mandatory)][object] $Binding,
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
     )
-    $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
-    $normalized = ConvertTo-M7ABindingObject -Binding $Binding -Owner '全局默认'
-    Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = @($registry.accounts); m7a = $normalized }) -RegistryPath $RegistryPath
-    Write-AccountRegistryLog -Action 'SetDefaultInstance' -Detail "instance=$($normalized.displayName) exe=$($normalized.exe) dataDir=$($normalized.dataDir)"
-    return $normalized
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $normalized = ConvertTo-M7ABindingObject -Binding $Binding -Owner '全局默认'
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = @($registry.accounts); m7a = $normalized }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action 'SetDefaultInstance' -Detail "instance=$($normalized.displayName) exe=$($normalized.exe) dataDir=$($normalized.dataDir)"
+        return $normalized
+    }
 }
 
 function Remove-StarRailDefaultM7ABinding {
@@ -1107,13 +1336,15 @@ function Remove-StarRailDefaultM7ABinding {
     param(
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
     )
-    $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
-    if ($null -eq $registry.m7a) {
-        throw '本来就没有设置全局默认小助手实例，无需清除。'
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        if ($null -eq $registry.m7a) {
+            throw '本来就没有设置全局默认小助手实例，无需清除。'
+        }
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = @($registry.accounts); m7a = $null }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action 'ClearDefaultInstance' -Detail 'default cleared'
+        return [pscustomobject]@{ m7a = $null }
     }
-    Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = @($registry.accounts); m7a = $null }) -RegistryPath $RegistryPath
-    Write-AccountRegistryLog -Action 'ClearDefaultInstance' -Detail 'default cleared'
-    return [pscustomobject]@{ m7a = $null }
 }
 
 #endregion
@@ -1256,6 +1487,20 @@ function Get-StarRailLatestSnapshotForUid {
     return $best   # 6) 没有可用快照 → $null
 }
 
+function Assert-StarRailIndexPayload($Path,$Uid) {
+    $raw=Read-StarRailCredEnvelope -Path $Path
+    if($raw.uid -cne $Uid -or $raw.scope -notin @('Identity','Full')){throw '快照账号或范围错误'}
+    $payload=Get-StarRailPayloadObject -Envelope $raw -ExpectedPath $Path
+    $slots=@($payload.values | Where-Object name -match '^MIHOYOSDK_ADL_PROD_CN_')
+    if($slots.Count -ne 1 -or $slots[0].kind -ne 'REG_BINARY' -or ![Convert]::FromBase64String($slots[0].bytes).Length){throw '快照缺少登录身份主槽位'}
+    $ids=@($payload.values | Where-Object name -match '^App_LastUserID_')
+    if($payload.uid -cne $Uid -or $payload.valueCount -ne $raw.valueCount -or
+       @($payload.values).Count -ne $raw.valueCount -or $ids.Count -ne 1 -or $ids[0].kind -ne 'REG_DWORD'){throw '快照载荷不完整'}
+    foreach($item in $payload.values){[void][Convert]::FromBase64String($item.bytes)}
+    $bytes=[Convert]::FromBase64String($ids[0].bytes)
+    if($bytes.Length -ne 4 -or [string][BitConverter]::ToUInt32($bytes,0) -cne $Uid){throw '载荷 UID 不符'}
+}
+
 function Update-StarRailAccountToLatestSnapshot {
     <#
     .SYNOPSIS
@@ -1281,97 +1526,110 @@ function Update-StarRailAccountToLatestSnapshot {
         [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath),
         [Parameter()][string] $OutDir = (Join-Path (Join-Path $script:RegistryModuleRoot 'out') 'srcreds'),
         [Parameter()][int] $KeepSnapshotCount = 5,
+        [string] $ExpectedSnapshot,
+        [string] $PreviousSnapshot,
         [Parameter()][switch] $NoPrune
     )
 
-    if (-not (Test-Path -LiteralPath $RegistryPath)) {
-        throw "账号清单文件不存在，无法把清单指向最新快照：$RegistryPath"
-    }
-    $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
-    $list = [System.Collections.Generic.List[object]]::new()
-    foreach ($e in @($registry.accounts)) { $list.Add($e) }
-    $idx = -1
-    for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
-    if ($idx -lt 0) {
-        throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法把清单指向最新快照。"
-    }
-    $entry = $list[$idx]
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        if (-not (Test-Path -LiteralPath $RegistryPath)) {
+            throw "账号清单文件不存在，无法把清单指向最新快照：$RegistryPath"
+        }
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($registry.accounts)) { $list.Add($e) }
+        $idx = -1
+        for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
+        if ($idx -lt 0) {
+            throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法把清单指向最新快照。"
+        }
+        $entry = $list[$idx]
 
-    $latest = Get-StarRailLatestSnapshotForUid -Uid $TargetUid -OutDir $OutDir
-    if ($null -eq $latest) {
-        throw "账号 $TargetUid 在 $OutDir 下没有任何可用快照（信封 uid 匹配、非 _pre-restore-*），无法把清单指向最新快照。"
-    }
+        if ($ExpectedSnapshot) {
+            if ($entry.snapshot -ceq $ExpectedSnapshot) {
+                Assert-StarRailIndexPayload (Join-Path $OutDir $ExpectedSnapshot) $TargetUid
+                return [pscustomobject]@{Updated=$false;NewSnapshot=$ExpectedSnapshot;OldSnapshot=$entry.snapshot;OldCapturedAtUtc=$entry.capturedAtUtc;NewCapturedAtUtc=$entry.capturedAtUtc}
+            }
+            if ($entry.snapshot -cne $PreviousSnapshot) { throw '续期期间登记快照已变化，请人工确认' }
+        }
+        $latest = Get-StarRailLatestSnapshotForUid -Uid $TargetUid -OutDir $OutDir
+        if ($ExpectedSnapshot -and (!$latest -or $latest.FileName -cne $ExpectedSnapshot)) {throw '最新快照不是本轮捕获，保留原索引'}
+        if ($null -eq $latest) {
+            throw "账号 $TargetUid 在 $OutDir 下没有任何可用快照（信封 uid 匹配、非 _pre-restore-*），无法把清单指向最新快照。"
+        }
 
-    $oldSnap = [string]$entry.snapshot
-    $oldCapRaw = [string]$entry.capturedAtUtc
-    $oldCapCanon = ConvertTo-AccountCanonUtc -Text $entry.capturedAtUtc
-    if ([string]::IsNullOrWhiteSpace($oldCapCanon)) { $oldCapCanon = $oldCapRaw }
-    $newSnap = [string]$latest.FileName
-    $newCapCanon = [string]$latest.CapturedAtUtc
+        Assert-StarRailIndexPayload $latest.FullPath $TargetUid
+        $oldSnap = [string]$entry.snapshot
+        $oldCapRaw = [string]$entry.capturedAtUtc
+        $oldCapCanon = ConvertTo-AccountCanonUtc -Text $entry.capturedAtUtc
+        if ([string]::IsNullOrWhiteSpace($oldCapCanon)) { $oldCapCanon = $oldCapRaw }
+        $newSnap = [string]$latest.FileName
+        $newCapCanon = [string]$latest.CapturedAtUtc
 
-    # 只在「最新快照严格更新」时写入；清单 capturedAtUtc 解析不了时按修复处理（允许更新）
-    $oldDt = ConvertFrom-AccountIsoUtc -Text $entry.capturedAtUtc
-    $newDt = ConvertFrom-AccountIsoUtc -Text $latest.CapturedAtUtc
-    $needUpdate = -not ($null -ne $oldDt -and $null -ne $newDt -and $newDt -le $oldDt)
-    if (-not $needUpdate) {
+        # 只在「最新快照严格更新」时写入；清单 capturedAtUtc 解析不了时按修复处理（允许更新）
+        $oldDt = ConvertFrom-AccountIsoUtc -Text $entry.capturedAtUtc
+        $newDt = ConvertFrom-AccountIsoUtc -Text $latest.CapturedAtUtc
+        $needUpdate = -not ($null -ne $oldDt -and $null -ne $newDt -and $newDt -le $oldDt)
+        if (-not $needUpdate) {
+            return [pscustomobject]@{
+                Updated            = $false
+                Uid                = $TargetUid
+                OldSnapshot        = $oldSnap
+                NewSnapshot        = $oldSnap
+                OldCapturedAtUtc   = $oldCapCanon
+                NewCapturedAtUtc   = $oldCapCanon
+                RegistryPath       = $RegistryPath
+                LatestSnapshot     = $newSnap
+                LatestCapturedAtUtc = $newCapCanon
+            }
+        }
+
+        # 就地改这一条（原样保留 name/server/note/m7a；其它账号与顶层 m7a 原样传给 Save）
+        $entry.snapshot = $newSnap
+        $entry.capturedAtUtc = $newCapCanon
+        $list[$idx] = $entry
+        $defaultBinding = $null
+        if ($registry.PSObject.Properties['m7a'] -and $null -ne $registry.m7a) { $defaultBinding = $registry.m7a }
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $defaultBinding }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action 'UseLatestSnapshot' -Detail "uid=$TargetUid old=$oldSnap($oldCapCanon) new=$newSnap($newCapCanon)"
+
+        $pruned = @()
+        if (-not $NoPrune) {
+            try {
+                $verifiedNew = $false
+                if (Test-Path -LiteralPath $latest.FullPath -PathType Leaf) {
+                    $fi = Get-Item -LiteralPath $latest.FullPath -ErrorAction Stop
+                    if ($fi.Length -gt 0) {
+                        $chk = Get-StarRailSnapshotInfo -Path $latest.FullPath
+                        if ([string]$chk.Uid -eq $TargetUid) { $verifiedNew = $true }
+                    }
+                }
+                if ($verifiedNew) {
+                    $protected = [System.Collections.Generic.List[string]]::new()
+                    foreach ($acc in $list) {
+                        $sn = [string]$acc.snapshot
+                        if (-not [string]::IsNullOrWhiteSpace($sn)) { $protected.Add($sn) }
+                    }
+                    $pruneRes = Remove-StarRailOldSnapshotsForUid -Uid $TargetUid -OutDir $OutDir -KeepCount $KeepSnapshotCount -ProtectedFileNames $protected.ToArray()
+                    $pruned = @($pruneRes.Removed)
+                }
+            } catch {
+                Write-AccountRegistryLog -Action 'PruneOldSnapshotsFailed' -Detail "uid=$TargetUid error=$($_.Exception.Message)"
+            }
+        }
+
         return [pscustomobject]@{
-            Updated            = $false
+            Updated            = $true
             Uid                = $TargetUid
             OldSnapshot        = $oldSnap
-            NewSnapshot        = $oldSnap
+            NewSnapshot        = $newSnap
             OldCapturedAtUtc   = $oldCapCanon
-            NewCapturedAtUtc   = $oldCapCanon
+            NewCapturedAtUtc   = $newCapCanon
             RegistryPath       = $RegistryPath
             LatestSnapshot     = $newSnap
             LatestCapturedAtUtc = $newCapCanon
+            PrunedSnapshots    = $pruned
         }
-    }
-
-    # 就地改这一条（原样保留 name/server/note/m7a；其它账号与顶层 m7a 原样传给 Save）
-    $entry.snapshot = $newSnap
-    $entry.capturedAtUtc = $newCapCanon
-    $list[$idx] = $entry
-    $defaultBinding = $null
-    if ($registry.PSObject.Properties['m7a'] -and $null -ne $registry.m7a) { $defaultBinding = $registry.m7a }
-    Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $defaultBinding }) -RegistryPath $RegistryPath
-    Write-AccountRegistryLog -Action 'UseLatestSnapshot' -Detail "uid=$TargetUid old=$oldSnap($oldCapCanon) new=$newSnap($newCapCanon)"
-
-    $pruned = @()
-    if (-not $NoPrune) {
-        try {
-            $verifiedNew = $false
-            if (Test-Path -LiteralPath $latest.FullPath -PathType Leaf) {
-                $fi = Get-Item -LiteralPath $latest.FullPath -ErrorAction Stop
-                if ($fi.Length -gt 0) {
-                    $chk = Get-StarRailSnapshotInfo -Path $latest.FullPath
-                    if ([string]$chk.Uid -eq $TargetUid) { $verifiedNew = $true }
-                }
-            }
-            if ($verifiedNew) {
-                $protected = [System.Collections.Generic.List[string]]::new()
-                foreach ($acc in $list) {
-                    $sn = [string]$acc.snapshot
-                    if (-not [string]::IsNullOrWhiteSpace($sn)) { $protected.Add($sn) }
-                }
-                $pruneRes = Remove-StarRailOldSnapshotsForUid -Uid $TargetUid -OutDir $OutDir -KeepCount $KeepSnapshotCount -ProtectedFileNames $protected.ToArray()
-                $pruned = @($pruneRes.Removed)
-            }
-        } catch {
-            Write-AccountRegistryLog -Action 'PruneOldSnapshotsFailed' -Detail "uid=$TargetUid error=$($_.Exception.Message)"
-        }
-    }
-
-    return [pscustomobject]@{
-        Updated            = $true
-        Uid                = $TargetUid
-        OldSnapshot        = $oldSnap
-        NewSnapshot        = $newSnap
-        OldCapturedAtUtc   = $oldCapCanon
-        NewCapturedAtUtc   = $newCapCanon
-        RegistryPath       = $RegistryPath
-        LatestSnapshot     = $newSnap
-        LatestCapturedAtUtc = $newCapCanon
-        PrunedSnapshots    = $pruned
     }
 }
 
@@ -1502,6 +1760,169 @@ function Update-StarRailAllAccountsToLatestSnapshot {
 
 #endregion
 
+#region ── 能力 7：备份 / 删除账号 / 启用禁用 ────────────────────────────────
+
+function Backup-StarRailAccountRegistry {
+    <#
+    .SYNOPSIS
+        字节级备份 accounts.json 到同目录 <fileName>.bak-<yyyyMMdd-HHmmss-fffffff>（碰撞时附加序号）。
+        文件不存在返回空串 ''。
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
+    )
+    if (-not (Test-Path -LiteralPath $RegistryPath -PathType Leaf)) { return '' }
+    $dir = Split-Path -Parent $RegistryPath
+    if ([string]::IsNullOrWhiteSpace($dir)) { throw "清单路径不含目录，无法备份：$RegistryPath" }
+    $fileName = [System.IO.Path]::GetFileName($RegistryPath)
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss-fffffff')
+    $backupPath = Join-Path $dir ($fileName + '.bak-' + $stamp)
+    $seq = 1
+    while (Test-Path -LiteralPath $backupPath) {
+        $backupPath = Join-Path $dir ($fileName + '.bak-' + $stamp + '-' + $seq)
+        $seq++
+    }
+    [System.IO.File]::Copy($RegistryPath, $backupPath, $false)
+    return $backupPath
+}
+
+function Remove-StarRailAccount {
+    <#
+    .SYNOPSIS
+        在跨进程互斥锁内安全删除账号条目：读清单 → 写前备份 → 移出目标 → 原子保存；
+        可选 -DeleteSnapshot 在通过路径穿越/安全备份/共享引用校验后删除对应 .lkcred。
+        快照删除失败/不存在/非法/被共享仅写入 snapshotWarning，绝不阻断或回滚账号删除。
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^\d+$')][string] $TargetUid,
+        [Parameter()][switch] $DeleteSnapshot,
+        [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath),
+        [Parameter()][string] $OutDir = (Join-Path (Join-Path $script:RegistryModuleRoot 'out') 'srcreds')
+    )
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $list = [System.Collections.Generic.List[object]]::new()
+        $target = $null
+        foreach ($e in @($registry.accounts)) {
+            if ($e.uid -eq $TargetUid -and $null -eq $target) { $target = $e }
+            else { $list.Add($e) }
+        }
+        if ($null -eq $target) {
+            throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法删除。"
+        }
+        $backupPath = Backup-StarRailAccountRegistry -RegistryPath $RegistryPath
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $registry.m7a }) -RegistryPath $RegistryPath
+
+        $snap = [string]$target.snapshot
+        $snapshotDeleted = $false
+        $snapshotWarning = ''
+        if ($DeleteSnapshot -and -not [string]::IsNullOrWhiteSpace($snap)) {
+            try {
+                $fileName = [System.IO.Path]::GetFileName($snap)
+                $validName = (
+                    $fileName -eq $snap -and
+                    $snap -notmatch '[/\\]' -and
+                    -not $snap.Contains('..') -and
+                    $snap.EndsWith('.lkcred', [System.StringComparison]::OrdinalIgnoreCase) -and
+                    -not $snap.StartsWith('_pre-restore-', [System.StringComparison]::OrdinalIgnoreCase)
+                )
+                if (-not $validName) {
+                    $snapshotWarning = "快照文件名非法或为安全备份，已拒绝删除：$snap"
+                }
+                else {
+                    $shared = $false
+                    foreach ($rem in $list) {
+                        if ([string]::Equals([string]$rem.snapshot, $snap, [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $shared = $true
+                            break
+                        }
+                    }
+                    if ($shared) {
+                        $snapshotWarning = "快照仍被其他账号引用，已保留：$snap"
+                    }
+                    else {
+                        $outDirFull = [System.IO.Path]::GetFullPath($OutDir).TrimEnd('\', '/')
+                        $snapPath = [System.IO.Path]::GetFullPath((Join-Path $outDirFull $snap))
+                        if (-not $snapPath.StartsWith($outDirFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $snapshotWarning = "快照路径越界，已拒绝删除：$snap"
+                        }
+                        elseif (-not (Test-Path -LiteralPath $snapPath -PathType Leaf)) {
+                            $snapshotWarning = "快照文件不存在或已被移除：$snap"
+                        }
+                        else {
+                            Remove-Item -LiteralPath $snapPath -Force -ErrorAction Stop
+                            $snapshotDeleted = $true
+                        }
+                    }
+                }
+            }
+            catch {
+                $snapshotWarning = "删除快照失败（账号已从清单移除）：$snap（$($_.Exception.Message)）"
+            }
+        }
+        Write-AccountRegistryLog -Action 'Delete' -Detail "uid=$TargetUid backup=$backupPath deleteSnap=$([bool]$DeleteSnapshot) snap=$snap snapDeleted=$snapshotDeleted warn=$snapshotWarning"
+        return [pscustomobject]@{
+            uid             = [string]$target.uid
+            name            = [string]$target.name
+            backupPath      = [string]$backupPath
+            snapshot        = $snap
+            snapshotDeleted = [bool]$snapshotDeleted
+            snapshotWarning = $snapshotWarning
+        }
+    }
+}
+
+function Set-StarRailAccountEnabled {
+    <#
+    .SYNOPSIS
+        在跨进程互斥锁内设置账号 enabled 状态（读 → 写前备份 → 改值 → 原子保存）。
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^\d+$')][string] $TargetUid,
+        [Parameter(Mandatory)][bool] $Enabled,
+        [Parameter()][string] $RegistryPath = (Get-StarRailAccountRegistryPath)
+    )
+    return Invoke-StarRailRegistryLock -RegistryPath $RegistryPath -ScriptBlock {
+        $registry = Read-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $list = [System.Collections.Generic.List[object]]::new()
+        foreach ($e in @($registry.accounts)) { $list.Add($e) }
+        $idx = -1
+        for ($i = 0; $i -lt $list.Count; $i++) { if ($list[$i].uid -eq $TargetUid) { $idx = $i; break } }
+        if ($idx -lt 0) {
+            throw "账号 $TargetUid 不在账号清单里（清单：$RegistryPath），无法修改启用状态。"
+        }
+        $entry = $list[$idx]
+        $backupPath = Backup-StarRailAccountRegistry -RegistryPath $RegistryPath
+        $updated = [pscustomobject]@{
+            uid           = $entry.uid
+            name          = $entry.name
+            server        = $entry.server
+            snapshot      = $entry.snapshot
+            capturedAtUtc = $entry.capturedAtUtc
+            note          = $entry.note
+            enabled       = [bool]$Enabled
+            m7a           = $entry.m7a
+        }
+        $list[$idx] = $updated
+        Save-StarRailAccountRegistry -Registry ([pscustomobject]@{ accounts = $list.ToArray(); m7a = $registry.m7a }) -RegistryPath $RegistryPath
+        Write-AccountRegistryLog -Action 'SetEnabled' -Detail "uid=$TargetUid enabled=$([bool]$Enabled) backup=$backupPath"
+        return [pscustomobject]@{
+            uid        = [string]$updated.uid
+            name       = [string]$updated.name
+            enabled    = [bool]$Enabled
+            backupPath = [string]$backupPath
+        }
+    }
+}
+
+#endregion
+
 #region ── 导出 ─────────────────────────────────────────────────────────────
 
 Export-ModuleMember -Function @(
@@ -1509,11 +1930,13 @@ Export-ModuleMember -Function @(
     'Get-StarRailAccountRegistryPath'
     'Read-StarRailAccountRegistry'
     'Save-StarRailAccountRegistry'
+    'Update-StarRailAccountRegistry'
     'Register-StarRailAccount'
     'Get-StarRailAccountList'
     'Get-StarRailAccountFreshness'
     'Find-UnregisteredStarRailSnapshot'
     # 能力 6：最新快照选择 / 清单自动指向最新快照
+    'Assert-StarRailIndexPayload'
     'Get-StarRailLatestSnapshotForUid'
     'Update-StarRailAccountToLatestSnapshot'
     'Update-StarRailAllAccountsToLatestSnapshot'
@@ -1529,6 +1952,10 @@ Export-ModuleMember -Function @(
     'Remove-StarRailAccountM7ABinding'
     'Set-StarRailDefaultM7ABinding'
     'Remove-StarRailDefaultM7ABinding'
+    # 能力 7：备份 / 删除 / 启用禁用
+    'Backup-StarRailAccountRegistry'
+    'Remove-StarRailAccount'
+    'Set-StarRailAccountEnabled'
 )
 
 #endregion

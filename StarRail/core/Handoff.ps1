@@ -4,9 +4,9 @@
     C 阶段交棒入口：第 2 段（交棒三月七小助手 ⑦⑧⑨）+ 第 3 段（收尾 ⑩⑪）。
 .DESCRIPTION
     用法（真跑由主脑另行安排；本阶段只写代码 + 不真跑任务的验证）：
-      pwsh -File core\Handoff.ps1 -TargetUid 100000002 -DryRun          # 只校验 + 打印命令行
-      pwsh -File core\Handoff.ps1 -TargetUid 100000002                   # 交棒（任务默认 main）
-      pwsh -File core\Handoff.ps1 -TaskId daily -TargetUid 100000002 -TimeoutMinutes 30
+      pwsh -File core\Handoff.ps1 -TargetUid 165806047 -DryRun          # 只校验 + 打印命令行
+      pwsh -File core\Handoff.ps1 -TargetUid 165806047                   # 交棒（任务默认 main）
+      pwsh -File core\Handoff.ps1 -TaskId daily -TargetUid 165806047 -TimeoutMinutes 30
 
     一账号一实例（方案 A）：交棒一律按 -TargetUid 从账号清单解析该账号绑定的小助手实例；
     解析/校验失败 → 退出码 16（INSTANCE_INVALID），**绝不调用 m7a**。
@@ -69,6 +69,7 @@ param(
     [Parameter()][switch] $AssistantIdleCheck,
     [Parameter()][switch] $UpdateCred,
     [Parameter()][switch] $NoCredRenewal,
+    [string] $VerifySnapshot = '',
     [switch] $RenewAfterTask,
     [Parameter()][switch] $AllowRealM7ATask,
     [Parameter()][string] $M7AExe = '',
@@ -83,6 +84,9 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 $root = Split-Path -Parent $PSScriptRoot
+$cruiseRoot=Split-Path -Parent $root
+. (Join-Path $cruiseRoot 'lib/LoginGuard.ps1')
+
 Import-Module (Join-Path $root 'lib\PhaseLock.psm1')
 Import-Module (Join-Path $root 'lib\Audit.psm1')
 Import-Module (Join-Path $root 'lib\StarRailCred.psm1')
@@ -209,6 +213,7 @@ try {
             exit 4
         }
         $liveUid = Get-StarRailLiveUid
+    if ($liveUid) { Assert-CruiseReady $cruiseRoot "R:$liveUid" }
         if ([string]::IsNullOrWhiteSpace($liveUid)) {
             Write-Host '[拒绝] 读不到当前登录 UID（App_LastUserID_*），不允许更新凭证。'
             exit 3
@@ -241,7 +246,11 @@ try {
         exit 12
     }
 
-    $startedUtc = [datetime]::UtcNow
+    if(!$DryRun -and !$MockScript){
+    Assert-CruiseReady $cruiseRoot "R:$TargetUid" $VerifySnapshot
+    if($VerifySnapshot){$NoCredRenewal=$true}
+}
+$startedUtc = [datetime]::UtcNow
     $result = Invoke-M7AHandoff -TaskId $TaskId -TargetUid $TargetUid -TimeoutMinutes $TimeoutMinutes `
         -DryRun:$DryRun -DegradeFromInWorld:$DegradeFromInWorld -NoCredRenewal:$NoCredRenewal `
         -M7AExe $M7AExe -M7APrefixArgs $prefixArgs -RegistryPath $RegistryPath
@@ -258,6 +267,12 @@ try {
     Write-Host ("运行记录      : $($result.RunJsonPath)")
     Write-Host ("运行日志      : $($result.RunLogPath)")
     $code = Get-HandoffExitCode -VerdictCode $result.VerdictCode
+if(!$DryRun -and !$MockScript -and (!$env:CRUISE_OWNER_DIR -or $RenewAfterTask) -and
+   ((Test-CruiseExpiry "[交棒] reason : $($result.Reason)") -or (Test-CruiseExpiry "[交棒] error : $($result.ErrorText)"))){
+    Write-CruiseExpiry $cruiseRoot $TargetUid
+    $NoCredRenewal=$true
+    if(!$code){$code=1}
+}
     if ($RenewAfterTask -and !$NoCredRenewal -and !$DryRun -and !$MockScript -and !$DegradeFromInWorld) {
         . (Join-Path $PSScriptRoot 'Complete-Task.ps1')
         $status = Complete-StarRailTask -RootPath $root -Uid $TargetUid -TaskId $TaskId -Code $code -StartedUtc $startedUtc

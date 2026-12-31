@@ -50,5 +50,5 @@ internal static class GameGate
         batch is { Cancelled:false, CancelledCount:0 }
         && count > 0 && batch.Reports.Count == count
         && batch.Reports.All(r => r.Result is "success" or "failed" or "partial" ||
-            (r.Result == "skipped" && r.FailureReason is "账号已禁用" or "今天已跑过" or "登录间隔不足"));
+            (r.Result == "skipped" && r.FailureReason is "账号已禁用" or "今天已跑过" or "登录间隔不足" or LoginHolds.Guidance));
 }

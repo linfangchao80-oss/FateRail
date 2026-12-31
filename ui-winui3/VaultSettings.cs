@@ -11,8 +11,7 @@ public sealed partial class MainWindow
 {
     private void ShowVault()
     {
-        ScheduleTab.IsChecked=BotTab.IsChecked=WebTab.IsChecked=false;
-        VaultTab.IsChecked=true;
+        SetGlobalNavSelected(GlobalVaultItem);
         GlobalFrame.Visibility=BotFrame.Visibility=Visibility.Collapsed;
         WebViewHost.Visibility=Visibility.Visible;
         WebBody.Children.Clear();
@@ -21,9 +20,9 @@ public sealed partial class MainWindow
         var old=new PasswordBox{Header="当前独立密码",MaxLength=128,PasswordRevealMode=PasswordRevealMode.Hidden};
         var pass=new PasswordBox{Header=exists?"新独立密码（9 至 128 个字符，仅修改密码时填写）":"独立密码（9 至 128 个字符）",MaxLength=128,PasswordRevealMode=PasswordRevealMode.Hidden};
         var confirm=new PasswordBox{Header="再次输入独立密码",MaxLength=128,PasswordRevealMode=PasswordRevealMode.Hidden};
-        var apply=new Button{Content=exists?"修改独立密码":"创建凭证库并授权本机",Style=(Style)Application.Current.Resources["AccentButtonStyle"]};
-        var recover=new Button{Content="用当前独立密码重新授权本机"};
-        var check=new Button{Content="检查自动解锁"};
+        var apply=new Button{Content=exists?"修改独立密码":"创建凭证库并授权本机",Style=(Style)Application.Current.Resources["AppPrimaryButtonStyle"]};
+        var recover=new Button{Content="用当前独立密码重新授权本机",Style=(Style)Application.Current.Resources["AppSecondaryButtonStyle"]};
+        var check=new Button{Content="检查自动解锁",Style=(Style)Application.Current.Resources["AppSecondaryButtonStyle"]};
         AddCard(WebBody,"原神与星铁 · 凭证库",status,Txt("两款游戏共用一个独立密码。请保存在密码管理器中，勿与 Windows 密码相同。已授权的本机可通过 TPM 自动解锁，请保护好 Windows 账户和管理员权限。"));
         if(exists) AddCard(WebBody,"本机授权",old,Row(check,recover),
             Txt("检查无需密码。仅在换机、重装系统或 TPM 重置后，才需用独立密码重新授权。"));
@@ -51,7 +50,7 @@ public sealed partial class MainWindow
                     else if(exists) GameVault.ChangePassword(Root,before,next);
                     else GameVault.Initialize(Root,next);
                 });
-                if(!exists && VaultTab.IsChecked==true && WebBody.Children.Count>0){
+                if(!exists && ReferenceEquals(GlobalNav.SelectedItem, GlobalVaultItem) && WebBody.Children.Count>0){
                     ShowVault(); return;
                 }
                 status.Text=kind=="save"?"独立密码已更新，请重新备份 vault.json。":"本机自动解锁正常，定时任务无需输入独立密码。";

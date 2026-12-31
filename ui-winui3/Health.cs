@@ -1,6 +1,5 @@
 using System.IO;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Text;
 using GenshinMulti.App.Services;
@@ -14,7 +13,7 @@ public sealed partial class MainWindow
     private static string PlanInfo(ScheduleSettings s,Automation a,List<QueueAccount> all,bool observe=false)
     {
         var gs=all.Where(x=>!x.Rail && x.Enabled && (s.AccountIds==null || s.AccountIds.Contains(x.Name,StringComparer.OrdinalIgnoreCase)) && !a.Excluded.Contains(x.Key)).ToArray();
-        var sr=all.Where(x=>x.Rail && s.RailUids.Contains(x.Key[2..]) && !a.Excluded.Contains(x.Key)).ToArray();
+        var sr=all.Where(x=>x.Rail && x.Enabled && s.RailUids.Contains(x.Key[2..]) && !a.Excluded.Contains(x.Key)).ToArray();
         var selected=gs.Concat(sr).Select(x=>x.Key).ToHashSet();
         var omitted=all.Where(x=>x.Enabled && !selected.Contains(x.Key)).Select(DisplayTitle).ToArray();
         var invalid=(s.AccountIds?.Length??gs.Length)-gs.Length+s.RailUids.Length-sr.Length;
@@ -48,6 +47,13 @@ public sealed partial class MainWindow
         if(error!=null)return new(){"配置读取异常，请在电脑端检查全局设置"};
         var a=Automation.Load(Root);
         var profiles=QueueAccounts();
+        if(!LoginHolds.TryLoad(Root,out var holds)) list.Add(LoginHolds.Warning);
+        else
+        {
+            var blocked=profiles.Where(x=>holds.GetValueOrDefault(x.Key) is {RestoredAt:null}).ToList();
+            list.Add($"掉线暂停 {blocked.Count} 个，其中待验证 {blocked.Count(x=>holds[x.Key].Pending)} 个");
+            foreach(var x in blocked) list.Add(DisplayTitle(x)+(holds[x.Key].Pending?" · 待验证":" · 需重新登录"));
+        }
         var s=settings.Schedule;
         list.Add(s.Enabled?"定时已开启 · "+string.Join("、",a.Plans(s).Select(x=>x.WindowStart+" "+x.OrderLabel())):"定时已关闭 · 不会自动执行");
         list.Add(PlanInfo(s,a,profiles,true));
@@ -68,25 +74,17 @@ public sealed partial class MainWindow
                 var dir=Path.Combine(root,"User","JsScript","AutoCommission");
                 if(!Directory.Exists(dir)){list.Add(tag+" · 未找到 AutoCommission，未使用该脚本时可忽略");continue;}
                 var log=Path.Combine(root,"log");
-                var missing=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                int errors=0;
+                var scan = new CommissionHealth(dir);
                 var files=Directory.Exists(log)?new DirectoryInfo(log).GetFiles("better-genshin-impact*.log").OrderByDescending(x=>x.LastWriteTime).Take(3).ToArray():Array.Empty<FileInfo>();
                 foreach(var file in files){
                     using var stream=file.Open(FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
                     if(stream.Length>8388608)stream.Seek(-8388608,SeekOrigin.End);
                     using var reader=new StreamReader(stream);
-                    while(reader.ReadLine() is {} line){
-                        if(!line.Contains("AutoCommission",StringComparison.OrdinalIgnoreCase) || !(line.Contains("Could not find",StringComparison.OrdinalIgnoreCase)||line.Contains("找不到")||line.Contains("不存在")))continue;
-                        var match=Regex.Match(line,@"AutoCommission[\\/]+(assets[\\/][^'""\r\n:]{1,220}?\.json)",RegexOptions.IgnoreCase);
-                        if(!match.Success)continue;
-                        var rel=match.Groups[1].Value;
-                        if(rel.Contains(".."))continue;
-                        errors++;
-                        if(!File.Exists(Path.Combine(dir,rel)))missing.Add(rel);
-                    }
+                    while(reader.ReadLine() is {} line) scan.Observe(line);
                 }
-                list.Add(tag+$" · 最近 {files.Length} 份日志（每份末尾 8 MB） · 缺失记录 {errors} 条 · 当前仍缺 {missing.Count} 个资源"+
-                    (missing.Count==0?(files.Length==0?"，暂无日志可核查":""):"\n请在 BetterGI 内核对 AutoCommission 版本并同步脚本资源。"+(local?"\n"+string.Join("\n",missing.Order().Take(80)):"在电脑端健康检查查看文件名。")));
+                list.Add(tag + (files.Length == 0
+                    ? " · 暂无日志可核查"
+                    : $" · 最近 {files.Length} 份日志（每份末尾 8 MB） · " + scan.Summary(local)));
             }catch{list.Add(tag+" · 未能读取资源目录或日志");}
         }
         return list;

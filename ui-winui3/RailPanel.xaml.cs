@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -44,49 +45,145 @@ public static class StatusBadge
         if (d is Border border) border.Background = GetBadgeBackground((StatusKind)e.NewValue);
     }
 
+    private static Brush? TryLookupThemeBrush(string key)
+    {
+        var themeKey = GenshinMulti.App.App.Light ? "Light" : "Dark";
+        foreach (var merged in Application.Current.Resources.MergedDictionaries)
+        {
+            if (merged.ThemeDictionaries.TryGetValue(themeKey, out var obj) &&
+                obj is ResourceDictionary dict &&
+                dict.TryGetValue(key, out var val) &&
+                val is Brush brush)
+                return brush;
+        }
+        return Application.Current.Resources.TryGetValue(key, out var fallback) && fallback is Brush fb
+            ? fb : null;
+    }
+
     internal static Brush GetBadgeBackground(StatusKind kind)
     {
         var key = kind switch
         {
-            StatusKind.Success => "SuccessBadgeBackgroundBrush",
-            StatusKind.Warning => "WarningBadgeBackgroundBrush",
-            StatusKind.Error => "ErrorBadgeBackgroundBrush",
-            StatusKind.Running => "AccentBadgeBackgroundBrush",
-            _ => "NeutralBadgeBackgroundBrush",
+            StatusKind.Success => "SRSuccessBadgeBackgroundBrush",
+            StatusKind.Warning => "SRWarningBadgeBackgroundBrush",
+            StatusKind.Error => "SRErrorBadgeBackgroundBrush",
+            StatusKind.Running => "SRAccentBadgeBackgroundBrush",
+            _ => "SRNeutralBadgeBackgroundBrush",
         };
-        return Application.Current.Resources.TryGetValue("SR"+key, out var value) && value is Brush brush
-            ? brush : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        return TryLookupThemeBrush(key) ?? new SolidColorBrush(Microsoft.UI.Colors.Transparent);
     }
 
     public static void SetKind(TextBlock element, StatusKind kind)
     {
-        var key = kind switch
+        element.Foreground = GetTextBrush(kind);
+    }
+
+    internal static Brush GetTextBrush(StatusKind kind)
+    {
+        // 优先走 App.SetPalette 原地维护的全局兼容画刷，确保浅/深热切换立刻生效
+        var sharedKey = kind switch
         {
             StatusKind.Success => "SuccessBrush",
-            StatusKind.Warning => "WarningBrush",
+            StatusKind.Warning => "WarnBrush",
             StatusKind.Error => "DangerBrush",
             StatusKind.Running => "AccentBrush",
-            _ => "TextPrimaryBrush",
+            _ => "TextTertiaryBrush",
         };
-        if (Application.Current.Resources.TryGetValue("SR"+key, out var value) && value is Brush brush)
-            element.Foreground = brush;
+        if (Application.Current.Resources.TryGetValue(sharedKey, out var shared) && shared is Brush sb)
+            return sb;
+
+        var srKey = kind switch
+        {
+            StatusKind.Success => "SRSuccessBrush",
+            StatusKind.Warning => "SRWarningBrush",
+            StatusKind.Error => "SRDangerBrush",
+            StatusKind.Running => "SRAccentBrush",
+            _ => "SRNeutralBrush",
+        };
+        return TryLookupThemeBrush(srKey) ?? new SolidColorBrush(Microsoft.UI.Colors.Gray);
     }
 }
 
-/// <summary>账号清单行（仅元数据，绝不含凭证内容）。</summary>
-public sealed class AccountRow
+/// <summary>账号清单行（仅元数据，绝不含凭证内容；实现 INPC 供批跑勾选与行内快捷按钮实时刷新）。</summary>
+public sealed class AccountRow : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void Notify(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+
+    private bool _isPicked;
+    public bool IsPicked
+    {
+        get => _isPicked;
+        set { if (_isPicked != value) { _isPicked = value; Notify(nameof(IsPicked)); } }
+    }
+
+    private bool _canPick = true;
+    public bool CanPick
+    {
+        get => _canPick;
+        set { if (_canPick != value) { _canPick = value; Notify(nameof(CanPick)); } }
+    }
+
+    private bool _canRun = true;
+    public bool CanRun
+    {
+        get => _canRun;
+        set { if (_canRun != value) { _canRun = value; Notify(nameof(CanRun)); } }
+    }
+
+    private bool _canManage = true;
+    public bool CanManage
+    {
+        get => _canManage;
+        set { if (_canManage != value) { _canManage = value; Notify(nameof(CanManage)); } }
+    }
+
+    public bool Enabled { get; init; } = true;
+    public double RowOpacity => Enabled ? 1.0 : 0.62;
+    public Visibility DisabledBadgeVisibility => Enabled ? Visibility.Collapsed : Visibility.Visible;
+    public string ToggleLabel => Enabled ? "禁用" : "启用";
+    public string ToggleTooltip => Enabled
+        ? "禁用该账号（批跑、双游联跑和定时任务均跳过）"
+        : "重新启用该账号";
+    public string PickTooltip => Enabled
+        ? "勾选以加入批量运行"
+        : "该账号已禁用，无法加入批量运行";
+
+    internal void NotifyThemeChanged()
+    {
+        Notify(nameof(StatusFill));
+        Notify(nameof(M7aFill));
+        Notify(nameof(CredDotBrush));
+    }
+
     public string Uid { get; init; } = "";
     public string Name { get; init; } = "";
-    public string Note {get;init;}="";
+    public string Note { get; init; } = "";
     public Visibility NoteVisibility => string.IsNullOrWhiteSpace(Note) ? Visibility.Collapsed : Visibility.Visible;
-    public string NoteHint => "编辑备注 · "+Note;
+    public string NoteLabel => string.IsNullOrWhiteSpace(Note) ? "＋ 添加备注" : Note;
+    public string NoteHint => string.IsNullOrWhiteSpace(Note) ? "添加备注" : "编辑备注 · " + Note;
     public string Snapshot { get; init; } = "";
     public string CapturedAtUtc { get; init; } = "";
     public string CaptureLabel => DateTimeOffset.TryParse(CapturedAtUtc, CultureInfo.InvariantCulture,
         DateTimeStyles.AssumeUniversal, out var time)
         ? time.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) : CapturedAtUtc;
     public Brush StatusFill => StatusBadge.GetBadgeBackground(StatusKind);
+    public Brush M7aFill => StatusBadge.GetBadgeBackground(M7aKind);
+    public StatusKind CredKind => FileText == "缺失" || Status is "快照缺失" or "时间无效"
+        ? StatusKind.Error
+        : StaleText == "是" || Status == "建议重抓"
+            ? StatusKind.Warning
+            : Status == "正常" ? StatusKind.Success : StatusKind.Neutral;
+    public Brush CredDotBrush => StatusBadge.GetTextBrush(CredKind);
+    public string CredSummaryText => FileText == "缺失"
+        ? "缺快照"
+        : Status == "时间无效"
+            ? "时间无效"
+            : StaleText == "是" || Status == "建议重抓"
+                ? (AgeText == "?" ? "偏旧" : $"偏旧 · {AgeText}h")
+                : (AgeText == "?" ? (string.IsNullOrWhiteSpace(Status) ? "—" : Status) : $"正常 · {AgeText}h");
+    public string CredTooltip =>
+        $"快照：{Snapshot}\n捕获(UTC)：{CaptureLabel}\n距今：{AgeText} 小时 · 超 72h：{StaleText} · 文件：{FileText} · 状态：{Status}";
     public string AgeText { get; init; } = "?";
     public string StaleText { get; init; } = "—";
     public string FileText { get; init; } = "—";
@@ -174,21 +271,9 @@ public sealed partial class RailPanel : UserControl
         scheduleOnly=scheduledUids!=null;
         _picks=scheduledUids?.ToHashSet();
         InitializeComponent();
-        Sections.SizeChanged += (_, e) => Sections.OpenPaneLength=e.NewSize.Width<900 ? 152 : 196;
-        AccountView.SizeChanged += (_, e) =>
-        {
-            Dashboard.Width=Math.Clamp(e.NewSize.Width,640,1120);
-            var inside=Dashboard.Width-56;
-            bool stacked=inside<974;
-            Actions.ColumnDefinitions[1].Width=new GridLength(stacked ? 0 : 382);
-            Actions.ColumnSpacing=stacked ? 0 : 14;
-            Actions.RowSpacing=stacked ? 14 : 0;
-            Grid.SetColumn(Batch,stacked ? 0 : 1);
-            Grid.SetRow(Batch,stacked ? 1 : 0);
-            Roster.Width=Math.Max(916,inside);
-            AccountTable.Height=Math.Max(300,e.NewSize.Height-(stacked?650:374));
-        };
-        Sections.SelectionChanged += (_,_) => ShowSection();
+        Sections.SizeChanged += (_, e) => Sections.OpenPaneLength = e.NewSize.Width < 900 ? 152 : 196;
+        AccountView.SizeChanged += (_, e) => ApplyAccountLayout(e.NewSize.Width, e.NewSize.Height);
+        Sections.SelectionChanged += (_, _) => ShowSection();
         Sections.SelectedItem=HomeTab;
         UpdateSummary();
         _root = FindProjectRoot();
@@ -207,13 +292,22 @@ public sealed partial class RailPanel : UserControl
     private void GoSchedule(object sender,RoutedEventArgs e) => GenshinMulti.App.App.ActiveWindow?.SetGlobal(true);
 
     internal string CurrentState => RunStateText.Text;
+    internal void RefreshThemeVisuals()
+    {
+        foreach (var row in _accounts) row.NotifyThemeChanged();
+        UpdateSummary();
+    }
+
     internal void ShowSection()
     {
         var item=Sections.SelectedItem;
         HomeView.Visibility=ReferenceEquals(item,HomeTab) ? Visibility.Visible : Visibility.Collapsed;
         AccountView.Visibility=ReferenceEquals(item,RosterTab) ? Visibility.Visible : Visibility.Collapsed;
         LogView.Visibility=ReferenceEquals(item,DetailsTab) ? Visibility.Visible : Visibility.Collapsed;
+        if (SettingsView != null)
+            SettingsView.Visibility=ReferenceEquals(item,SettingsTab) ? Visibility.Visible : Visibility.Collapsed;
         if (ReferenceEquals(item,HomeTab)) UpdateSummary();
+        if (ReferenceEquals(item,SettingsTab)) LoadStarRailSettingsUi();
         if (ReferenceEquals(item,DetailsTab) && LogAutoScrollToggle.IsOn)
             DispatcherQueue.TryEnqueue(() => {
                 LogScroll.UpdateLayout();
@@ -221,30 +315,86 @@ public sealed partial class RailPanel : UserControl
             });
     }
 
+    private void ApplyAccountLayout(double width, double height)
+    {
+        if (AccountMainGrid == null || RailSideColumn == null || AccountTable == null || RailSideCard == null) return;
+        bool stacked = width < 960;
+        RailSideColumn.Width = stacked ? new GridLength(0) : new GridLength(320);
+        AccountMainGrid.ColumnSpacing = stacked ? 0 : 16;
+        Grid.SetColumnSpan(AccountTable, stacked ? 2 : 1);
+        Grid.SetRow(RailSideCard, stacked ? 1 : 0);
+        Grid.SetColumn(RailSideCard, stacked ? 0 : 1);
+        Grid.SetColumnSpan(RailSideCard, stacked ? 2 : 1);
+        RailSideCard.MaxHeight = stacked ? 290 : double.PositiveInfinity;
+
+        bool compact = height < 560;
+        AccountView.Padding = compact ? new Thickness(24, 10, 24, 12) : new Thickness(24, 16, 24, 24);
+        AccountView.RowSpacing = compact ? 8 : 14;
+        if (RailPillsHeader != null)
+            RailPillsHeader.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     private void UpdateSummary()
     {
-        var total=_accounts.Count;
-        var bound=_accounts.Count(a=>a.M7aBinding is "已绑定" or "全局默认");
-        var missing=_accounts.Count(a=>a.FileText=="缺失");
-        var stale=_accounts.Count(a=>a.StaleText=="是");
-        EmptyList.Visibility=total==0 ? Visibility.Visible : Visibility.Collapsed;
-        if(RosterReady)
+        var total = _accounts.Count;
+        var enabled = _accounts.Count(a => a.Enabled);
+        var disabled = total - enabled;
+        var bound = _accounts.Count(a => a.M7aBinding is "已绑定" or "全局默认");
+        var invalidInst = _accounts.Count(a => a.M7aBinding == "无效");
+        var missing = _accounts.Count(a => a.FileText == "缺失");
+        var stale = _accounts.Count(a => a.StaleText == "是");
+        var healthy = total - missing - stale;
+        EmptyList.Visibility = total == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (RosterReady)
         {
-            AccountSummary.Text=total==0 ? "暂无已登记账号。请在「账号」页点击「新增账号」。" :
-                $"共 {total} 个账号，{bound} 个已绑定小助手或使用全局默认实例。";
-            HealthSummary.Text=total==0 ? "暂无可检查的凭证快照" :
-                $"快照存在 {total-missing} 个     缺失 {missing} 个     超过 72 小时 {stale} 个";
-            HealthSummary.Foreground=(Brush)Application.Current.Resources[missing>0?"DangerBrush":stale>0?"WarnBrush":"TextSecondaryBrush"];
+            AccountSummary.Text = total == 0 ? "暂无已登记账号。请在「账号」页点击「新增账号」。" :
+                disabled > 0
+                    ? $"共 {total} 个账号（启用 {enabled} / 禁用 {disabled}），{bound} 个已绑定小助手或使用全局默认实例。"
+                    : $"共 {total} 个账号，{bound} 个已绑定小助手或使用全局默认实例。";
+            HealthSummary.Text = total == 0 ? "暂无可检查的凭证快照" :
+                $"快照存在 {total - missing} 个     缺失 {missing} 个     超过 72 小时 {stale} 个";
+            HealthSummary.Foreground = (Brush)Application.Current.Resources[missing > 0 ? "DangerBrush" : stale > 0 ? "WarnBrush" : "TextSecondaryBrush"];
+
+            TxtRailCount.Text = disabled > 0
+                ? $"共 {total} 个 · 启用 {enabled} 个 · 已绑 {bound} 个"
+                : $"共 {total} 个 · 已绑 {bound} 个";
+            TxtRailTotal.Text = disabled > 0 ? $"账号 {enabled}/{total}" : $"账号 {total} 个";
+            ToolTipService.SetToolTip(PillRailTotal, disabled > 0
+                ? $"已登记 {total} 个星铁账号（启用 {enabled} 个，已禁用 {disabled} 个）"
+                : $"已登记 {total} 个星铁账号");
+
+            TxtRailCred.Text = $"快照 {Math.Max(0, healthy)}/{total}";
+            DotRailCred.Fill = StatusBadge.GetTextBrush(missing > 0 ? StatusKind.Error : stale > 0 ? StatusKind.Warning : total > 0 ? StatusKind.Success : StatusKind.Neutral);
+            ToolTipService.SetToolTip(PillRailCred, $"星铁凭证快照：正常 {Math.Max(0, healthy)} 个，超 72h 偏旧 {stale} 个，缺失 {missing} 个");
+
+            TxtRailM7a.Text = $"实例 {bound}/{total}";
+            DotRailM7a.Fill = StatusBadge.GetTextBrush(invalidInst > 0 ? StatusKind.Error : bound < total ? StatusKind.Warning : total > 0 ? StatusKind.Success : StatusKind.Neutral);
+            ToolTipService.SetToolTip(PillRailM7a, $"三月七小助手实例：{bound} 个可用，{invalidInst} 个无效，{Math.Max(0, total - bound - invalidInst)} 个未绑定");
         }
-        var plan=GenshinMulti.AppSettingsService.Load(GenshinMulti.App.App.ProjectRoot).Schedule;
-        var time=plan.FixedTime ? plan.WindowStart : plan.WindowStart+" – "+plan.WindowEnd;
-        PlanSummary.Text=!plan.Enabled ? "未启用定时任务" : !plan.BothGames && !plan.RailOnly ? "当前计划仅运行原神" :
+        UpdateIdlePill();
+        var plan = GenshinMulti.AppSettingsService.Load(GenshinMulti.App.App.ProjectRoot).Schedule;
+        var time = plan.FixedTime ? plan.WindowStart : plan.WindowStart + " – " + plan.WindowEnd;
+        PlanSummary.Text = !plan.Enabled ? "未启用定时任务" : !plan.BothGames && !plan.RailOnly ? "当前计划仅运行原神" :
             $"每天 {time}     {plan.OrderLabel()}     已选 {plan.RailUids.Length} 个星铁账号";
+    }
+
+    private void UpdateIdlePill()
+    {
+        if (TxtRailIdle == null || DotRailIdle == null) return;
+        if (!_assistantIdleChecked)
+        {
+            TxtRailIdle.Text = "小助手 检测中…";
+            DotRailIdle.Fill = StatusBadge.GetTextBrush(StatusKind.Neutral);
+            return;
+        }
+        TxtRailIdle.Text = _assistantIdle ? "小助手 空闲" : "小助手 运行中";
+        DotRailIdle.Fill = StatusBadge.GetTextBrush(_assistantIdle ? StatusKind.Success : StatusKind.Warning);
+        ToolTipService.SetToolTip(PillRailIdle, _assistantIdle ? "三月七小助手已完全退出，可执行交棒或捕获凭证" : "检测到三月七小助手未完全退出或状态未知");
     }
 
     internal async Task<bool> CheckViewsAsync()
     {
-        foreach (var tab in new[]{RosterTab,DetailsTab,HomeTab})
+        foreach (var tab in new[]{RosterTab,DetailsTab,SettingsTab,HomeTab})
         {
             Sections.SelectedItem=tab;
             await Task.Delay(350);
@@ -257,9 +407,12 @@ public sealed partial class RailPanel : UserControl
                 if(previewCount!=(_accounts.Count>0?3:2)) return false;
             }
 
-            if(!ReferenceEquals(Sections.SelectedItem,tab) || (tab==RosterTab && (!AddRailAccount.IsLoaded || !CaptureRail.IsLoaded || !UpdateCredButton.IsLoaded))
+            if(!ReferenceEquals(Sections.SelectedItem,tab)
+                || (tab==RosterTab && (!AddRailAccount.IsLoaded || !CaptureRail.IsLoaded || !UpdateCredButton.IsLoaded))
                 || (tab==RosterTab && AccountTable.ActualWidth<=0)
-                || (tab==DetailsTab && LogScroll.ActualHeight<=0)) return false;
+                || (tab==DetailsTab && LogScroll.ActualHeight<=0)
+                || (tab==SettingsTab && (SettingsView.ActualWidth<=0 || !BrowseStarRailExeButton.IsLoaded || !SaveStarRailExeButton.IsLoaded)))
+                return false;
         }
         return HomeView.ActualWidth>0 && RosterReady && AccountSummary.Text.Length>0;
     }

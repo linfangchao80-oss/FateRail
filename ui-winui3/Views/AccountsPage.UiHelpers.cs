@@ -53,8 +53,8 @@ public sealed partial class AccountsPage
         _ageShown = showAge;
         _rowsCompact = compact;
 
-        // 列头第 2 列：Width 与 MinWidth 必须一起压 0（只压 Width 会被 MinWidth 顶回 52）
-        var col = HdrGrid.ColumnDefinitions[2];
+        // 列头第 3 列（凭证，新增首列批跑勾选后由 2 后移到 3）：Width 与 MinWidth 必须一起压 0
+        var col = HdrGrid.ColumnDefinitions[3];
         col.Width = showAge ? new GridLength(1.0, GridUnitType.Star) : new GridLength(0);
         col.MinWidth = showAge ? AgeColMinWidth : 0;
         HdrAge.Visibility = showAge ? Visibility.Visible : Visibility.Collapsed;
@@ -65,16 +65,16 @@ public sealed partial class AccountsPage
                 ApplyRowState(container, showAge, compact);
     }
 
-    /// <summary>把表格状态套到一个行容器：行 Padding + 第 2 列（凭证）宽度与内容收起。</summary>
+    /// <summary>把表格状态套到一个行容器：行 Padding + 第 3 列（凭证）宽度与内容收起。</summary>
     private static void ApplyRowState(SelectorItem container, bool showAge, bool compact)
     {
         container.Padding = compact ? new Thickness(8, 6, 8, 6) : new Thickness(8, 9, 8, 9);
-        if (container.ContentTemplateRoot is not Grid rowGrid || rowGrid.ColumnDefinitions.Count < 7) return;
-        var col = rowGrid.ColumnDefinitions[2];
+        if (container.ContentTemplateRoot is not Grid rowGrid || rowGrid.ColumnDefinitions.Count < 8) return;
+        var col = rowGrid.ColumnDefinitions[3];
         col.Width = showAge ? new GridLength(1.0, GridUnitType.Star) : new GridLength(0);
         col.MinWidth = showAge ? AgeColMinWidth : 0;
         foreach (var child in rowGrid.Children)
-            if (child is FrameworkElement fe && Grid.GetColumn(fe) == 2)
+            if (child is FrameworkElement fe && Grid.GetColumn(fe) == 3)
                 fe.Visibility = showAge ? Visibility.Visible : Visibility.Collapsed;
     }
 
@@ -144,6 +144,7 @@ public sealed partial class AccountsPage
             Content = content,
             CloseButtonText = "确定",
         };
+        App.ApplyDialogTheme(dlg);
         SelfTestAutoClose(dlg, title);
         return await dlg.ShowAsync();
     }
@@ -162,6 +163,7 @@ public sealed partial class AccountsPage
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,   // 默认按钮=否
         };
+        App.ApplyDialogTheme(dlg);
         SelfTestAutoClose(dlg, title);
         var result = await dlg.ShowAsync();
         // ui-selftest 自测模式强制按「取消」处理（双重保险：即使自动关闭失灵，
@@ -232,6 +234,23 @@ public sealed partial class AccountsPage
             OnPropertyChanged(nameof(ResultBrush));
             OnPropertyChanged(nameof(LastResultText));
         }
+
+        private bool _isPicked;
+        public bool IsPicked
+        {
+            get => _isPicked;
+            set { if (_isPicked != value) { _isPicked = value; OnPropertyChanged(nameof(IsPicked)); } }
+        }
+
+        private bool _canPick = true;
+        public bool CanPick
+        {
+            get => _canPick;
+            set { if (_canPick != value) { _canPick = value; OnPropertyChanged(nameof(CanPick)); } }
+        }
+
+        public bool Enabled { get; init; } = true;
+        public string PickTooltip => Enabled ? "勾选以加入批量执行" : "该账号已禁用，无法加入批量执行";
 
         public AccountStatus Status => _status;
         public string Note {get;init;}="";

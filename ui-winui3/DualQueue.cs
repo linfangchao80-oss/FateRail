@@ -184,7 +184,9 @@ public sealed partial class MainWindow
         {
             var confirmTitle = mode == "rerun-today" ? "确认一键重跑今天" : "确认强制联跑";
             var gapText = skipGap ? "同时跳过账号间随机间隔。" : "账号之间仍保留随机间隔。";
+            var needsCheck = picks.Any(x=>LoginHolds.Held(Root,x.Key));
             var ok = await Confirm(confirmTitle,
+                (needsCheck ? "含暂停账号。将尝试已登记的新凭证或原凭证一次，验证成功才恢复自动运行。\n" : "") +
                 $"即将重跑以下 {picks.Count} 个账号，忽略今日成功记录和同账号登录间隔；{gapText}\n" +
                 string.Join("\n", picks.Select(x => x.Label)));
             if (!ok) return;
@@ -205,8 +207,10 @@ public sealed partial class MainWindow
         var forceLike = force || rerunToday;
         var retry = mode == "failed";
         var titleText = rerunToday ? "重跑今天" : force ? "强制联跑" : retry ? "补跑失败" : "开始联跑";
+        var holds = LoginHolds.Load(Root);
+        roster.RemoveAll(x => holds.GetValueOrDefault(x.Key) is { RestoredAt: null } h && !(force && (h.Pending || h.Candidate==null)));
         if (retry) roster.RemoveAll(x => today.Rows.GetValueOrDefault(x.Key)?.Failed != true);
-        if (!roster.Any(x => x.Enabled)) { GameHint.Text = "今天没有可补跑的失败账号"; return null; }
+        if (!roster.Any(x => x.Enabled)) { GameHint.Text = "没有可执行账号，请检查启用状态和掉线账号"; return null; }
         var settings = AppSettingsService.Load(Root, out var error);
         var defaults = error == null ? DefaultPicks(Automation.Load(Root), settings.Schedule, roster) : new HashSet<string>();
         var order = Pick(ManualOrder.SelectedIndex, "原神 → 星穹铁道", "星穹铁道 → 原神");
@@ -231,7 +235,6 @@ public sealed partial class MainWindow
         {
             Title = rerunToday ? "一键重跑今天 · 选择账号" : force ? "强制联跑 · 选择账号" : retry ? "补跑 · 选择账号" : "选择联跑账号",
             XamlRoot = RootGrid.XamlRoot,
-            RequestedTheme = RootGrid.RequestedTheme,
             CloseButtonText = "取消",
             PrimaryButtonText = "开始联跑",
             Content = new ScrollViewer
@@ -240,6 +243,7 @@ public sealed partial class MainWindow
                 Content = body
             }
         };
+        App.ApplyDialogTheme(dialog);
         var entries = new List<(QueueAccount ac, CheckBox box)>();
         var labels = new Dictionary<bool, TextBlock>();
         void Refresh()
@@ -270,7 +274,7 @@ public sealed partial class MainWindow
                 bool done = rowState == "成功" ||
                     (ac.Rail ? ac.Key.Length > 2 && railDone.Contains(ac.Key[2..]) : genshinDone.Contains(ac.Name));
                 bool failed = today.Rows.GetValueOrDefault(ac.Key)?.Failed == true;
-                string suffix = !ac.Enabled ? "（已禁用）" : done ? "（今日成功）" : failed ? "（今日失败）" : ac.RenewOnly ? "（仅续期）" : "";
+                string suffix = holds.GetValueOrDefault(ac.Key)?.Pending==true ? "（验证新凭证，忽略登录间隔）" : holds.GetValueOrDefault(ac.Key) is {RestoredAt:null} ? "（待登录，仅尝试原凭证一次）" : !ac.Enabled ? "（已禁用）" : done ? "（今日成功）" : failed ? "（今日失败）" : ac.RenewOnly ? "（仅续期）" : "";
                 bool defaultChecked = rerunToday
                     ? (hasDefaults ? defaults.Contains(ac.Key) : ac.Enabled)
                     : !force && !done && defaults.Contains(ac.Key);
@@ -301,6 +305,8 @@ public sealed partial class MainWindow
         bool fromWeb = false,
         bool skipInterAccountGap = false)
     {
+        await Task.Run(()=>StarRailHandoff.App.RunAllLogParser.ReplayRecent(App.ProjectRoot,DateTime.Now,
+            msg=>App.ReportEvent(new LogEvent("WARN",msg))));
         var previous = rail;
         var wasRail = RailHost.Visibility == Visibility.Visible;
         var preferredPrefixes = ManualOrder.SelectedIndex == 1
@@ -310,6 +316,7 @@ public sealed partial class MainWindow
         var runMode = mode switch
         {
             "resume" => QueueRunMode.Resume,
+            "verify" => QueueRunMode.Recovery,
             "failed" => QueueRunMode.RetryFailed,
             "force" => QueueRunMode.Force,
             "web" => QueueRunMode.Web,
@@ -347,7 +354,7 @@ public sealed partial class MainWindow
                 (wasRail ? RailTab : GenshinTab).IsChecked = true;
             }
             ShowQueue(result.Message);
-            if (Center.Visibility == Visibility.Visible) Draw(0);
+            if (CenterShell.Visibility == Visibility.Visible) Draw(0);
         }
 
         if (result.Code == 0 && result.PendingPostActionCode > 0)

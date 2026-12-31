@@ -38,7 +38,7 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
         GameGate.GenshinOpen || RunHost.Instance.IsBusy || RunHost.Instance.IsStopping;
 
     public Task ForceKillResidualProcessesAsync(CancellationToken ct = default) =>
-        Task.Run(() => ForceKillProcesses(ProcessNames), CancellationToken.None);
+        Task.Run(() => OwnedProcesses.StopKnown(ProcessNames), CancellationToken.None);
 
     public string FormatWebAlias(WorkItem item) =>
         "原神" + GroupReport.Tail(item.Key.Length > 2 ? item.Key[2..] : item.Key);
@@ -155,30 +155,6 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
         return int.MaxValue;
     }
 
-    private static void ForceKillProcesses(string[] names)
-    {
-        foreach (var name in names)
-        {
-            var procs = Process.GetProcessesByName(name);
-            foreach (var p in procs)
-            {
-                try
-                {
-                    App.ReportEvent(new LogEvent("WARN", $"[双游] 强制清理残留进程：{name} (PID={p.Id})"));
-                    p.Kill(entireProcessTree: true);
-                }
-                catch (Exception ex)
-                {
-                    App.ReportEvent(new LogEvent("WARN", $"[双游] 强制清理进程失败：{name} (PID={p.Id}) · {ex.Message}"));
-                }
-                finally
-                {
-                    p.Dispose();
-                }
-            }
-        }
-    }
-
     private sealed class GenshinRunSession : IGameRunSession
     {
         private readonly GenshinGameTaskRunner _owner;
@@ -226,6 +202,7 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
             IProgress<GameRunProgress> progress,
             CancellationToken ct)
         {
+            OwnedProcesses.BeginAttempt();
             lock (_stopLock) _stopReason = null;
 
             await _activateTabAsync().ConfigureAwait(false);
@@ -249,7 +226,7 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
                     request.InterruptedLoginAt;
 
                 var force = request.Mode == QueueRunMode.Force;
-                var manual = request.Mode == QueueRunMode.RetryFailed;
+                var manual = request.Mode is QueueRunMode.RetryFailed or QueueRunMode.Recovery;
                 var opts = new BatchOptions(
                     RandomizeOrder: false,
                     GapMinutesMin: 0,
@@ -263,7 +240,8 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
                     RetryLogin: sameLogin
                         ? request.InterruptedLoginAt
                         : (request.IsRepair || request.IsRetry ? request.OwnLoginAt : null),
-                    AccountTimeoutMinutes: request.TimeoutMinutes);
+                    AccountTimeoutMinutes: request.TimeoutMinutes,
+                    VerifyCandidate: request.Mode == QueueRunMode.Recovery || (force && LoginHolds.Held(_root,request.Item.Key)));
 
                 var target = _accounts.Single(z => string.Equals(z.Id, request.Item.Label, StringComparison.Ordinal));
                 batch = await host.RunBatchAsync(new[] { target }, _cfg, _root, opts).ConfigureAwait(false);
@@ -284,6 +262,9 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
                     CliModes.WriteLastRunBatch(batch!, AppPaths.BaseDirectory);
 
                 var result = batch!.Reports.Single();
+                if (result.LoginExpired)
+                    return new GameRunOutcome(GameOutcomeKind.LoginExpired, LoginHolds.Status,
+                        LoginHolds.Guidance, CompletedCleanly: true, ExpiryAlertNeeded: result.ExpiryAlertSubmitted ? false : result.FirstExpiry);
                 var detail = QqNotifyBuilder.BuildAccountLine(
                     result,
                     request.GameOrdinal,
@@ -349,9 +330,9 @@ internal sealed class GenshinGameTaskRunner : IGameTaskRunner
 
         public Task RequestGracefulStopAsync(GameStopReason reason, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             lock (_stopLock) _stopReason = reason;
-            RunHost.Instance.RequestStop();
-            return Task.CompletedTask;
+            return OwnedProcesses.AwaitStop(RunHost.Instance.RequestStopAsync);
         }
 
         public string FormatBriefLine(WorkItem item, Outcome row) =>

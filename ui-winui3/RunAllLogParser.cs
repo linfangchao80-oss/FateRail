@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -38,6 +39,8 @@ public sealed class RunAllAccountProgress
     /// <summary>① 切号结束 的 exit= 值（没跑到该行时为 null）。</summary>
     public DateTime? Began { get; set; }
     public DateTime? Finished { get; set; }
+    public bool LoginExpired { get; set; }
+    public string? Milestone { get; set; }
     public string? Problem { get; set; }
     public string? SwitchExit { get; set; }
     /// <summary>② 进游戏结束 的 exit= 值。</summary>
@@ -65,10 +68,13 @@ public sealed class RunAllSummaryRow
     /// <summary>失败发生在哪一步：快照 / 切号 / 进游戏 / 交棒。</summary>
     public string Step { get; init; } = "";
     public int Exit { get; init; }
+    public DateTime? EnterAt {get;init;}
     public string CredentialStatus { get; init; } = "";
     public string CredentialText => CredentialStatus switch
     {
+        "VERIFIED" => "身份已核验，保留登记快照",
         "UPDATED" => "已更新",
+        "LOGIN_EXPIRED" => "登录失效，保留旧凭证",
         "INDEX_FAILED" => "已保存，账号清单刷新失败",
         "BLOCKED" => "校验未通过，未更新",
         "FAILED" => "更新失败",
@@ -117,8 +123,48 @@ public sealed class RunAllLogState
 /// <summary>run.log 标记行解析与最终结果推导（纯函数集合）。</summary>
 public static class RunAllLogParser
 {
+    public static void ReplayRecent(string root,DateTime now,Action<string> warn,Func<string,string[]>? enumerate=null)
+    {
+        var parent=Path.Combine(root,"StarRail","out","full-run");
+        if(!Directory.Exists(parent)) return;
+        string[] dirs;
+        try { dirs=(enumerate??Directory.GetDirectories)(parent); }
+        catch(Exception ex){warn("历史目录不可访问 "+ex.GetType().Name);return;}
+        foreach(var dir in dirs.OrderDescending())
+        {
+            if(!DateTime.TryParseExact(Path.GetFileName(dir),"yyyyMMdd-HHmmss",CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeLocal,out var start) || start>now || start<now.AddDays(-7)) continue;
+            try
+            {
+                if(File.GetAttributes(dir).HasFlag(FileAttributes.ReparsePoint)) continue;
+                var log=Path.Combine(dir,"run.log");
+                var summary=Path.Combine(dir,"summary.json");
+                RunAllLogState parsed;
+                try { parsed=ParseLines(File.Exists(log)?File.ReadLines(log):Array.Empty<string>()); }
+                catch(Exception ex) { warn("批跑日志不可读 "+ex.GetType().Name); parsed=ParseLines(Array.Empty<string>()); }
+                IReadOnlyList<RunAllSummaryRow> rows=parsed.SummaryRows;
+                try { if(File.Exists(summary)) {
+                    var saved=TryParseSummaryJson(File.ReadAllText(summary));
+                    if(saved.Count>0) rows=saved;
+                } } catch(Exception ex){warn("汇总不可读 "+ex.GetType().Name);}
+                var expired=rows.Where(r=>r.CredentialStatus=="LOGIN_EXPIRED").Select(r=>r.Uid)
+                    .Concat(parsed.Accounts.Where(a=>a.LoginExpired).Select(a=>a.Uid)).ToHashSet();
+                foreach(var uid in expired) LoginHolds.ReplayRailExpiry(root,uid,start);
+                var entered=parsed.Accounts.Where(a=>a.EnterAt.HasValue || a.HandoffExit=="0").Select(a=>a.Uid)
+                    .Concat(rows.Where(r=>r.Step=="交棒" && r.Exit is 0 or 1).Select(r=>r.Uid));
+                foreach(var uid in entered.Distinct().Except(expired))
+                {
+                    if(!Regex.IsMatch(uid,@"\A[0-9]{1,20}\z")) continue;
+                    var time=parsed.Accounts.Where(a=>a.Uid==uid).Max(a=>a.EnterAt) ?? rows.Where(r=>r.Uid==uid).Max(r=>r.EnterAt) ?? start;
+                    if(time>=start && time<=now) StarRailState.RecordLogin(root,uid,new DateTimeOffset(time),"gui");
+                }
+            }
+            catch(Exception ex){warn($"批跑历史恢复失败 {Path.GetFileName(dir)} {ex.GetType().Name}");}
+        }
+    }
+
     // 行首 [时间戳] ：run.log 是 `[yyyy-MM-dd HH:mm:ss] `，launcher.log 是 `[HH:mm:ss] `
-    private static readonly Regex TimestampRe = new(@"^\[[^\]]*\]\s*", RegexOptions.Compiled);
+    private static readonly Regex TimestampRe = new(@"^\[(?:\d{4}-\d{2}-\d{2}\s+)?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\]\s*", RegexOptions.Compiled);
     private static readonly Regex StartRe = new(
         @"^==== 全账号完整流程批跑开始 runId=(\S+)\s+管理员=\S+\s+任务=(\S+)\s+====$", RegexOptions.Compiled);
     private static readonly Regex AccountHeaderRe = new(
@@ -243,6 +289,12 @@ public static class RunAllLogParser
             if(s.StartsWith("[跳过]") || s.StartsWith("[停止]")) current.Finished ??= stamp;
             if(s.StartsWith("[交棒]") || s.StartsWith("[进游戏]"))
             {
+                if (GenshinMulti.LoginSignals.Rail(s))
+                {
+                    current.LoginExpired = true;
+                    current.Problem = GenshinMulti.LoginHolds.Guidance;
+                }
+                current.Milestone = ActivityWatch.Step(s) ?? current.Milestone;
                 if(s.Contains("游戏进程已退出") || s.Contains("游戏窗口已关闭"))
                     current.Problem="游戏窗口意外关闭，请检查游戏崩溃记录或关服提示";
                 else if(s.Contains("视野调整超时")) current.Problem="视野调整超时，请检查游戏画面";
@@ -380,7 +432,7 @@ public static class RunAllLogParser
             var progress=state?.Accounts.FirstOrDefault(x=>x.Index==r.Index && x.Uid==r.Uid);
             string elapsed=progress?.Began is DateTime t && progress.Finished is DateTime e ? GroupReport.Duration((e-t).TotalSeconds) : "";
             string step=r.Step is "进游戏" or "快照" or "任务配置" or "切号" or "交棒" ? r.Step : "任务";
-            string detail=r.Failed ? (step=="交棒" && r.Exit==1 || step=="进游戏" && r.Exit==4 ? progress?.Problem ?? Detail(step,r.Exit) : Detail(step,r.Exit)) : step=="交棒" ? "完成" : "未完成";
+            string detail=r.CredentialStatus=="LOGIN_EXPIRED" && r.Exit is 1 or 10 ? LoginHolds.Guidance : r.Failed ? (step=="交棒" && r.Exit==1 || step=="进游戏" && r.Exit==4 ? progress?.Problem ?? Detail(step,r.Exit) : Detail(step,r.Exit)) : step=="交棒" ? "完成" : "未完成";
             string line=$"{(r.Failed?"❌":"✅")} 第 {r.Index} 个账号{AccountNotes.Label(notes,r.Uid)}{GroupReport.Tail(r.Uid)} · {detail}";
             if(r.Failed) line+=$"\n失败步骤 · {(step=="交棒"?"小助手任务":step)}（退出码 {r.Exit}）";
             return line+(elapsed.Length>0 ? " · "+elapsed : "")+$"\n凭证 · {r.CredentialText}";
@@ -449,6 +501,7 @@ public static class RunAllLogParser
                     Exit = Int("Exit"),
                     Result = Str("Result"),
                     CredentialStatus = Str("CredentialStatus"),
+                    EnterAt=DateTimeOffset.TryParse(Str("EnterAt"),out var at)?at.LocalDateTime:null,
                 });
             }
         }
@@ -483,6 +536,8 @@ public sealed class RunAllStateInfo
     public double Timeout { get; init; }
     /// <summary>界面检测到批跑结束后标记为 true。</summary>
     public bool Finished { get; init; }
+    /// <summary>独立批跑安全停止信号文件路径（旧版状态文件缺失时为 null）。</summary>
+    public string? StopFile { get; init; }
 }
 
 /// <summary>状态文件的序列化 / 容错解析 / 运行判定（纯函数）。</summary>
@@ -497,6 +552,7 @@ public static class RunAllStateFile
         task = info.Task,
         timeout = info.Timeout,
         finished = info.Finished,
+        stopFile = info.StopFile,
     });
 
     /// <summary>容错解析：缺失 / 损坏 / 字段不合法一律返回 null（当作没有运行中的批跑）。</summary>
@@ -533,6 +589,7 @@ public static class RunAllStateFile
                 Task = Str("task") ?? "main",
                 Timeout = timeout,
                 Finished = r.TryGetProperty("finished", out var fv) && fv.ValueKind == JsonValueKind.True,
+                StopFile = Str("stopFile"),
             };
         }
         catch { return null; }
@@ -558,5 +615,37 @@ public static class RunAllStateFile
     {
         if (recordedUtc is null || actualUtc is null) return true;
         return Math.Abs((recordedUtc.Value - actualUtc.Value).TotalSeconds) <= toleranceSeconds;
+    }
+
+    /// <summary>纯判定：检查磁盘状态文件是否对应一个存活、时刻匹配且无结束标记的活动批跑。</summary>
+    public static bool HasActiveBatchFile(
+        string stateJsonPath,
+        Func<int, (bool Alive, DateTime? StartUtc)> probeProcess,
+        Func<string, bool> hasEndMarker,
+        out RunAllStateInfo? activeInfo)
+    {
+        activeInfo = null;
+        if (string.IsNullOrWhiteSpace(stateJsonPath) || probeProcess is null || hasEndMarker is null)
+            return false;
+        try
+        {
+            if (!File.Exists(stateJsonPath)) return false;
+            var info = TryParse(File.ReadAllText(stateJsonPath));
+            if (info is null) return false;
+
+            var (alive, startUtc) = probeProcess(info.Pid);
+            var startTimeMatches = StartTimesMatch(info.ProcessStartUtc ?? info.StartedAtUtc, startUtc);
+            var logHasEndMarker = !string.IsNullOrWhiteSpace(info.RunDir) && hasEndMarker(info.RunDir);
+            var presence = Judge(info, alive, startTimeMatches, logHasEndMarker);
+            if (presence != RunAllPresence.Running || logHasEndMarker) return false;
+
+            activeInfo = info;
+            return true;
+        }
+        catch
+        {
+            activeInfo = null;
+            return false;
+        }
     }
 }

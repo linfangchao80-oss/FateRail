@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +15,7 @@ public sealed class RunHostProgress
     /// <summary>是否有任务在跑。</summary>
     public bool Running { get; init; }
 
-    /// <summary>当前账号行（如 "A (100000001)"）。</summary>
+    /// <summary>当前账号行（如 "A (103654271)"）。</summary>
     public string AccountText { get; init; } = "空闲";
 
     /// <summary>当前阶段（如 "第 2/5 个 · 开始" / "BetterGI 日常运行中 · 已 8 分钟"）。</summary>
@@ -135,12 +136,26 @@ public sealed class RunHost
     }
 
     /// <summary>QQ 定时补发轮询：仅重发历史待补发条目，不生成新消息。</summary>
+    public async Task QueueExpiryAsync(string key)
+    {
+        try
+        {
+            var root=App.ProjectRoot;
+            var cfg=SecretStore.Resolve(root,AppSettingsService.Load(root,out _).QqNotify);
+            await QqDelivery.QueueExpiry(root,cfg,key,msg=>App.ReportEvent(new LogEvent("INFO",msg)));
+        }
+        catch(Exception ex){ App.ReportEvent(new LogEvent("WARN","掉线提醒入队异常 "+ex.GetType().Name)); }
+    }
+
     public async Task FlushPendingQqAsync()
     {
         try
         {
             var settings = AppSettingsService.Load(App.ProjectRoot, out _).QqNotify;
             var resolved = SecretStore.Resolve(App.ProjectRoot, settings);
+            if (LoginHolds.TryLoad(App.ProjectRoot,out var rows))
+                foreach(var pair in rows.Where(x=>x.Value is {RestoredAt:null,AlertPending:true}))
+                    await QueueExpiryAsync(pair.Key);
             await QqDelivery.FlushPendingAsync(App.ProjectRoot, resolved,
                 msg => App.ReportEvent(new LogEvent("INFO", msg)));
         }
@@ -360,6 +375,7 @@ public sealed class RunHost
     // ── 停止 / 收尾 ──────────────────────────────────────────────────
 
     /// <summary>在途的停止收尾任务（重复停止幂等复用）及其对应的运行 Orchestrator。</summary>
+    private readonly StopGate _stopGate=new();
     private Task? _stopTask;
     private Orchestrator? _stopTaskOrch;
 
@@ -372,10 +388,13 @@ public sealed class RunHost
     /// <summary>
     /// 页面「停止」按钮入口（保持 void 签名，同步调用点无需改动）：
     /// 与 <see cref="RequestStopAsync"/> 共用同一协调入口（alwaysCleanup: false），
-    /// 进程清理 fire-and-forget（异常在协调入口内落 CrashLog/ReportEvent，任务永不抛出）。
+    /// 按钮入口记录清理失败，队列可等待并检查同一个任务。
     /// UI 侧调用后应把停止按钮置灰显示「正在停止…」。
     /// </summary>
-    public void RequestStop() => _ = RequestStopAsync(alwaysCleanup: false);
+    public async void RequestStop()
+    {
+        try { await RequestStopAsync(false); } catch(Exception ex){App.CrashLog("Stop",ex);}
+    }
 
     /// <summary>
     /// 停止协调唯一入口（页面「停止」与托盘「紧急停止」共用），顺序固定：
@@ -383,7 +402,7 @@ public sealed class RunHost
     /// ② 锁外先 Cancel 当前运行与 --scheduled 等待——取消信号必须先于进程清理发出，
     ///    使运行流程观察到 OperationCanceled 走取消清理并中止后续账号/续期，
     ///    而不是被「游戏进程消失」误判为 finished 成功后继续续期/下一账号；
-    /// ③ 再清理进程（Orchestrator.EmergencyStopAsync：CloseMainWindow 优雅退出，绝不 Kill；
+    /// ③ 普通停止只操作本轮进程，用户主动全局急停保留 EmergencyStopAsync；
     ///    它不接收 ct，取消信号不会打断清理本身）。
     /// alwaysCleanup=true（托盘急停）：即使当前空闲也清理游戏/BGI；
     /// false（页面停止）：仅在有活动 Orchestrator 时清理（沿用旧语义）。
@@ -400,7 +419,7 @@ public sealed class RunHost
         {
             // 同步段兜底（如 ReportEvent 内部异常）：fire-and-forget 调用点绝不能被波及
             App.CrashLog("RunHost.RequestStop", ex);
-            return Task.CompletedTask;
+            return Task.FromException(ex);
         }
     }
 
@@ -429,7 +448,7 @@ public sealed class RunHost
         catch (Exception ex) { App.ReportEvent(new LogEvent("WARN", $"取消定时等待异常：{ex.Message}")); }
 
         // 幂等：同一运行已有在途清理 → 复用（上面已再次发出取消，无害）
-        if (inflight is { IsCompleted: false } && ReferenceEquals(inflightOrch, orch))
+        if (!alwaysCleanup && inflight is { IsCompleted: false } && ReferenceEquals(inflightOrch, orch))
         {
             App.ReportEvent(new LogEvent("WARN", "已在停止中：复用在途的停止收尾"));
             return inflight;
@@ -439,7 +458,7 @@ public sealed class RunHost
             return Task.CompletedTask;   // 页面停止且空闲：只记日志（旧语义）
 
         // ③ 清理进程：有活动 Orchestrator 用它（复用其日志管道），否则新建一个只做清理
-        var task = RunStopCleanupAsync(orch);
+        var task = _stopGate.Start(orch,()=>RunStopCleanupAsync(orch, alwaysCleanup),alwaysCleanup);
         lock (_gate)
         {
             _stopTask = task;
@@ -449,11 +468,10 @@ public sealed class RunHost
     }
 
     /// <summary>
-    /// 停止收尾：EmergencyStopAsync（先关 BetterGI 再关游戏，优雅退出绝不 Kill）。
-    /// 所有异常就地吞掉并落 CrashLog/ReportEvent——页面停止是 fire-and-forget、
-    /// 托盘 await 的也是这个任务，两边都绝不能出现未处理异常。
+    /// 停止收尾时只有显式全局急停可关闭未登记窗口。
+    /// 普通停止将错误传回协调器，页面按钮单独处理异常。
     /// </summary>
-    private async Task RunStopCleanupAsync(Orchestrator? activeOrch)
+    private async Task RunStopCleanupAsync(Orchestrator? activeOrch, bool globalEmergency)
     {
         var own = activeOrch is null;
         var orch = activeOrch ?? new Orchestrator(App.ProjectRoot);
@@ -462,12 +480,14 @@ public sealed class RunHost
             : (IProgress<LogEvent>)App.Log;
         try
         {
-            await orch.EmergencyStopAsync(progress);
+            if (globalEmergency) await orch.EmergencyStopAsync(progress);
+            else await orch.StopOwnedAsync(progress);
         }
         catch (Exception ex)
         {
             App.CrashLog("RunHost.RequestStop/EmergencyStop", ex);
             App.ReportEvent(new LogEvent("WARN", $"紧急停止清理异常：{ex.Message}"));
+            if(!globalEmergency) throw;
         }
         finally
         {
@@ -496,11 +516,13 @@ public sealed class RunHost
 
     // ── 进度事件（照抄旧 UpdateCurrentAccountFromEvent / UpdateBgiCurrentText） ──
 
-    private sealed class CoreProgress : IProgress<LogEvent>
+    private sealed class CoreProgress : IProgress<LogEvent>, ILoginExpirySink
     {
         private readonly RunHost _host;
 
         public CoreProgress(RunHost host) => _host = host;
+
+        public void NotifyLoginExpired(string key) => _ = _host.QueueExpiryAsync(key);
 
         public void Report(LogEvent value)
         {
